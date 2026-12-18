@@ -20,21 +20,6 @@ internal sealed class StoryboardFrameUpdater
         public readonly int Motion = motion;
     }
 
-    private readonly struct Channel(CommandTimeline timeline)
-    {
-        private readonly Command first = timeline.Count == 1 ||
-            (timeline.Count == 2 && !timeline.Overlay && timeline[0].StartTime < timeline[1].StartTime)
-                ? timeline[0] : null;
-        private readonly Command second = timeline.Count == 2 ? timeline[1] : null;
-
-        public Command Pick(float currentTime)
-        {
-            if (first == null)
-                return timeline.PickCommand(currentTime);
-            return second != null && currentTime >= second.StartTime ? second : first;
-        }
-    }
-
     private readonly record struct Motion(int Start, int End, int Period, int Step, int Offset);
 
     // Interleaved coordinates avoid chasing two command objects for every particle.
@@ -75,7 +60,7 @@ internal sealed class StoryboardFrameUpdater
     private readonly StoryboardUpdater owner;
     private readonly Track[] tracks;
     private readonly int[] active;
-    private readonly Channel[] channels;
+    private readonly PlaybackChannel[] channels;
     private readonly ParallelOptions parallelOptions = new();
     private readonly Action<int> updateTrack;
     private float time = float.NegativeInfinity;
@@ -91,7 +76,7 @@ internal sealed class StoryboardFrameUpdater
         boundaries = new Boundary[ordered.Length * 2];
         updateTrack = UpdateTrack;
         var frameCache = new Dictionary<(string, string, int), string[]>();
-        var entries = new List<Channel>();
+        var entries = new List<PlaybackChannel>();
         for (var i = 0; i < ordered.Length; i++)
         {
             var obj = ordered[i];
@@ -106,7 +91,15 @@ internal sealed class StoryboardFrameUpdater
                 if (type == Event.Loop || timeline.Count == 0 ||
                     (motion >= 0 && type is Event.MoveX or Event.MoveY))
                     continue;
-                entries.Add(new Channel(timeline));
+                if (timeline.Count == 1)
+                    entries.Add(new PlaybackChannel(timeline[0], false));
+                else if (timeline.Count == 2 && !timeline.Overlay && timeline[0].StartTime < timeline[1].StartTime)
+                {
+                    entries.Add(new PlaybackChannel(timeline[0], true));
+                    entries.Add(new PlaybackChannel(timeline[1], false));
+                }
+                else
+                    entries.Add(new PlaybackChannel(timeline));
             }
 
             string[] frames = null;
@@ -163,11 +156,27 @@ internal sealed class StoryboardFrameUpdater
         return motions.Count - 1;
     }
 
-    internal void Update(float currentTime)
+    private StoryboardSprite[] output;
+
+    internal void Update(float currentTime, StoryboardFrame frame)
     {
         SelectActive(currentTime);
         time = currentTime;
         var count = owner.UpdatingStoryboardObjects.Count;
+        frame?.Prepare(count);
+        output = frame?.Buffer;
+        try
+        {
+            UpdateActive(count);
+        }
+        finally
+        {
+            output = null;
+        }
+    }
+
+    private void UpdateActive(int count)
+    {
         if (Setting.UpdateThreadCount > 1 && Setting.ParallelUpdateObjectsLimitCount > 0 &&
             count >= Setting.ParallelUpdateObjectsLimitCount)
         {
@@ -243,17 +252,28 @@ internal sealed class StoryboardFrameUpdater
         if (obj.GetType() != typeof(StoryboardObject) && track.Frames == null)
         {
             obj.Update(time);
+            if (output != null)
+                output[index] = new StoryboardSprite(obj);
             return;
         }
 
 #if DEBUG
         obj.ClearExecutedCommands();
 #endif
-        foreach (var channel in channels.AsSpan(track.First, track.Length))
+        var sequence = channels.AsSpan(track.First, track.Length);
+        for (var i = 0; i < sequence.Length; i++)
         {
-            var command = channel.Pick(time);
-            if (command != null)
-                obj.ExecuteCommand(command, time);
+            ref readonly var channel = ref sequence[i];
+            if (channel.HasNext)
+            {
+                ref readonly var next = ref sequence[++i];
+                if (next.Started(time))
+                {
+                    next.Apply(obj, time);
+                    continue;
+                }
+            }
+            channel.Apply(obj, time);
         }
 
         if (track.Motion >= 0)
@@ -269,5 +289,7 @@ internal sealed class StoryboardFrameUpdater
         obj.UpdateVisibility();
         if (track.Frames != null)
             ((StoryboardAnimation)obj).UpdateFrame(time, track.Frames);
+        if (output != null)
+            output[index] = new StoryboardSprite(obj);
     }
 }

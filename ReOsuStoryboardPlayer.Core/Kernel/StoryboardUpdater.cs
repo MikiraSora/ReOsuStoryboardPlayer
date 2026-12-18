@@ -163,12 +163,17 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         /// 更新物件
         /// </summary>
         /// <param name="current_time"></param>
-        public void Update(float current_time)
+        public void Update(float current_time) => Update(current_time, null);
+
+        public void Update(float currentTime, StoryboardFrame frame)
         {
             if (playback != null)
-                playback.Update(current_time);
+                playback.Update(currentTime, frame);
             else
-                UpdateDynamic(current_time);
+            {
+                UpdateDynamic(currentTime);
+                frame?.CopyFrom(UpdatingStoryboardObjects);
+            }
         }
 
         // Keep the capturing delegates off the allocation-free playback path.

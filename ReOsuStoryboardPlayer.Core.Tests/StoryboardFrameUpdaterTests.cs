@@ -12,6 +12,7 @@ using ReOsuStoryboardPlayer.Core.Kernel;
 using ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer;
 using ReOsuStoryboardPlayer.Core.Parser;
 using ReOsuStoryboardPlayer.Core.Parser.Stream;
+using ReOsuStoryboardPlayer.Core.PrimitiveValue;
 using ReOsuStoryboardPlayer.Core.Utils;
 using Xunit;
 
@@ -156,6 +157,66 @@ public class StoryboardFrameUpdaterTests
                     (b.Z, b.ImageFilePath, b.Postion.X, b.Postion.Y, b.Color.W, b.IsAdditive));
             }
         }
+    }
+
+    private sealed class CustomFade : FadeCommand
+    {
+        public override void ApplyValue(StoryboardObject obj, float value) => obj.Color.W = 42;
+    }
+
+    [Fact]
+    public void FrameSnapshotsMatchValueCommandsAndDoNotAliasLaterUpdates()
+    {
+        static List<StoryboardObject> Create()
+        {
+            var sprite = new StoryboardObject { Z = 1, FrameStartTime = 0, FrameEndTime = 500, ImageFilePath = "a" };
+            sprite.AddCommand(new MoveCommand { StartTime = 10, EndTime = 300, StartValue = new Vector(5, 9),
+                EndValue = new Vector(83, -50), Easing = EasingTypes.OutBack });
+            sprite.AddCommand(new FadeCommand { EndTime = 20, EndValue = 1 });
+            sprite.AddCommand(new FadeCommand { StartTime = 400, EndTime = 500, StartValue = 1 });
+            sprite.AddCommand(new RotateCommand { EndTime = 450, EndValue = 4, Easing = EasingTypes.InSine });
+            sprite.AddCommand(new ColorCommand { StartTime = 40, EndTime = 140, StartValue = ByteVec4.Full,
+                EndValue = new ByteVec4(70, 150, 220, 0), Easing = EasingTypes.InOutQuad });
+            sprite.AddCommand(new VectorScaleCommand { EndTime = 300, StartValue = new Vector(-2, 1),
+                EndValue = new Vector(1, 4) });
+            sprite.AddCommand(new AdditiveBlendCommand { StartTime = 40, EndTime = 200 });
+            sprite.AddCommand(new HorizonFlipCommand { StartTime = 50, EndTime = 60 });
+
+            var custom = new StoryboardObject { Z = 2, FrameStartTime = 0, FrameEndTime = 500, ImageFilePath = "b" };
+            custom.AddCommand(new CustomFade { EndTime = 50, StartValue = 1 });
+            custom.AddCommand(new MoveXCommand { StartTime = 40, EndTime = 100, EndValue = 180 });
+            custom.AddCommand(new MoveXCommand { StartTime = 60, EndTime = 90, EndValue = 80 });
+            custom.AddCommand(new MoveYCommand { StartTime = 20, EndTime = 20, EndValue = 75 });
+            custom.AddCommand(new ScaleCommand { EndTime = 50, EndValue = 3 });
+            return [sprite, custom];
+        }
+
+        var reference = new StoryboardUpdater(Create());
+        var updater = StoryboardUpdater.CreateForPlayback(Create());
+        var saved = new StoryboardFrame();
+        updater.Update(0, saved);
+        var frame = new StoryboardFrame();
+        foreach (var time in new[] { 0, 10, 20, 40, 50, 59.5f, 60, 85, 90, 200, 400, 460, 500, 501, 70, 0, 75 })
+        {
+            reference.Update(time);
+            updater.Update(time, frame);
+            Assert.Equal(reference.UpdatingStoryboardObjects.Count, frame.Count);
+            for (var i = 0; i < frame.Count; i++)
+            {
+                var expected = reference.UpdatingStoryboardObjects[i];
+                var actual = frame.Sprites[i];
+                Assert.Equal(expected.ImageFilePath, actual.ImageFilePath);
+                Assert.Equal(expected.Postion, actual.Position);
+                Assert.Equal(expected.Scale, actual.Scale);
+                Assert.Equal(expected.Color, actual.Color);
+                Assert.Equal(expected.Rotate, actual.Rotate);
+                Assert.Equal(expected.IsAdditive, actual.IsAdditive);
+                Assert.Equal(expected.IsHorizonFlip, actual.IsHorizonFlip);
+            }
+        }
+        Assert.Equal(0, saved.Sprites[0].Color.W);
+        Assert.Equal(255, frame.Sprites[0].Color.W);
+        Assert.Equal(42, frame.Sprites[1].Color.W);
     }
 
     [Fact]

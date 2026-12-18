@@ -12,6 +12,14 @@ namespace ReOsuStoryboardPlayer.Core.Commands
 
         public abstract IEqualityComparer EqualityComparer { get; }
 
+        internal static float Progress(float time, int start, int end, EasingTypes easing)
+        {
+            if (time <= start) return 0;
+            if (time >= end) return 1;
+            var progress = (time - start) / (end - start);
+            return easing == EasingTypes.None ? progress : (float)Interpolation.ApplyEasing(easing, progress);
+        }
+
         #region Evil Methods
 
         public object GetStartValue() => GetType().GetField("StartValue").GetValue(this);
@@ -56,19 +64,9 @@ namespace ReOsuStoryboardPlayer.Core.Commands
 
         public abstract VALUE_TYPE CalculateValue(float normalize_value);
 
-        private float CalculateNormalizeValue(float time)
-        {
-            if (time <= StartTime)
-                return 0;
-            else if (time >= EndTime)
-                return 1;
-            else
-                return (float)Interpolation.ApplyEasing(Easing, (time - StartTime) / (EndTime - StartTime));
-        }
-
         public override void Execute(StoryboardObject @object, float time)
         {
-            var val = CalculateValue(CalculateNormalizeValue(time));
+            var val = CalculateValue(Progress(time, StartTime, EndTime, Easing));
 
             ApplyValue(@object, val);
         }
