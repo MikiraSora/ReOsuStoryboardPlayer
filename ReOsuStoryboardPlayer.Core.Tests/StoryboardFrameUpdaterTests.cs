@@ -49,6 +49,16 @@ public class StoryboardFrameUpdaterTests
     }
 
     [Fact]
+    public void BackgroundOffsetsCanBeOmitted()
+    {
+        const string text = "[Events]\n0,0,\"image.jpg\"\n";
+        using var reader = new OsuFileReader(new MemoryStream(Encoding.UTF8.GetBytes(text)));
+        var background = Assert.IsType<StoryboardBackgroundObject>(Assert.Single(StoryboardParser.Read(reader)));
+        background.ResetTransform();
+        Assert.Equal(new Vector(320, 240), background.Postion);
+    }
+
+    [Fact]
     public void TriggersCanAttachCommandsAfterPlaybackStarts()
     {
         var obj = new StoryboardObject { FrameStartTime = 0, FrameEndTime = 1000 };
@@ -61,13 +71,18 @@ public class StoryboardFrameUpdaterTests
         obj.AddCommand(trigger);
         try
         {
-            var updater = StoryboardUpdater.CreateForPlayback([obj]);
+            var sprite = new StoryboardObject { Z = 2, FrameStartTime = 20, FrameEndTime = 500 };
+            sprite.AddCommand(new MoveXCommand { EndTime = 500, EndValue = 100 });
+            var updater = StoryboardUpdater.CreateForPlayback([obj, sprite]);
             updater.Update(0);
             Assert.False(obj.IsVisible);
             trigger.Trig(200);
             updater.Update(250);
             Assert.True(obj.IsVisible);
             Assert.Equal(127, obj.Color.W);
+            Assert.Equal(50, sprite.Postion.X);
+            updater.Update(501);
+            Assert.Single(updater.UpdatingStoryboardObjects);
             updater.Update(0);
             Assert.False(trigger.Trigged);
             Assert.False(obj.IsVisible);

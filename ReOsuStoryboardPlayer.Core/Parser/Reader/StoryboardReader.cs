@@ -109,11 +109,9 @@ namespace ReOsuStoryboardPlayer.Core.Parser.Reader
                 obj.ImageFilePath =
                     StringPool.Shared.GetOrAdd(data_arr[2].Trim().Trim('\"').Replace("/", "\\").ToLower());
 
-                var baseX = data_arr[3].ToSigle();
-                var baseY = data_arr[4].ToSigle();
-
+                // Older .osu backgrounds can omit both offsets.
                 var position = data_arr.Length > 4
-                    ? new Vector(baseX, baseY)
+                    ? new Vector(data_arr[3].ToSigle(), data_arr[4].ToSigle())
                     : Vector.Zero;
 
                 if (position != Vector.One)

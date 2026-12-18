@@ -6,7 +6,7 @@ namespace ReOsuStoryboardPlayer.Core.Kernel;
 
 // Most channels contain one value or a pair (fade in/out). Copy their values once
 // so that evaluation walks adjacent data instead of following command references.
-internal readonly struct PlaybackChannel
+internal readonly partial struct PlaybackChannel
 {
     // A fallback needs either a timeline or one command. The compiled color
     // endpoints use the space saved by keeping only one reference.
@@ -20,7 +20,16 @@ internal readonly struct PlaybackChannel
 
     public PlaybackChannel(CommandTimeline timeline)
     {
+#if DEBUG
         source = timeline;
+#else
+        if (TryMerge(timeline, out var merged))
+        {
+            this = merged;
+            return;
+        }
+        source = PlaybackSequence.Compile(timeline) ?? (object)timeline;
+#endif
         type = Event.Unknown;
     }
 
@@ -57,7 +66,13 @@ internal readonly struct PlaybackChannel
             to = c.EndValue;
         }
         else
+        {
             type = Event.Unknown;
+#if !DEBUG
+            if (cmd is LoopSubTimelineCommand loop)
+                source = PlaybackSequence.Compile(loop.Timeline, loop) ?? (object)cmd;
+#endif
+        }
     }
 
     public Event Type => type;
@@ -75,12 +90,28 @@ internal readonly struct PlaybackChannel
 
     private bool FixedValue => easing == EasingTypes.None && delta.X == 0 && delta.Y == 0;
 
+    public int Start => start;
+    public bool Instant => start == end;
+    public ByteVec4 StartColor => from;
+    public ByteVec4 EndColor => to;
+    public bool SameClock(in PlaybackChannel other) =>
+        type == other.type && start == other.start && end == other.end && easing == other.easing &&
+        HasNext == other.HasNext;
+    public bool SameFade(in PlaybackChannel other) =>
+        SameClock(other) && origin.X == other.origin.X && delta.X == other.delta.X;
+
+    public float Progress(float time) => ValueCommand.Progress(time, start, end, easing);
     public bool Started(float time) => time >= start;
 
     public void Apply(StoryboardObject obj, float time)
     {
         if (type == Event.Unknown)
         {
+            if (source is PlaybackSequence sequence)
+            {
+                sequence.Apply(obj, time);
+                return;
+            }
             var selected = source as Command ?? ((CommandTimeline)source).PickCommand(time);
             if (selected != null)
                 obj.ExecuteCommand(selected, time);
@@ -94,7 +125,7 @@ internal readonly struct PlaybackChannel
             obj.IsAdditive = start == end || (time >= start && time <= end);
             return;
         }
-        var progress = ValueCommand.Progress(time, start, end, easing);
+        var progress = Progress(time);
         switch (type)
         {
             case Event.Move: obj.Postion = origin + delta * progress; break;

@@ -1,0 +1,214 @@
+using System;
+using System.Numerics;
+using ReOsuStoryboardPlayer.Core.Base;
+using ReOsuStoryboardPlayer.Core.Commands;
+
+namespace ReOsuStoryboardPlayer.Core.Kernel;
+
+internal sealed partial class StoryboardFrameUpdater
+{
+    private readonly Batch[] batches;
+
+    // Equal lifetimes and consecutive Z ranks guarantee that a batch is either
+    // entirely absent or contiguous in the active list, including on seeks.
+    private Batch[] BuildBatches()
+    {
+        Batch[] result = null;
+#if !DEBUG
+        // In debug builds keep recording the individual executed commands.
+        const int minimum = 32;
+        for (var first = 0; first <= tracks.Length - minimum;)
+        {
+            ref readonly var track = ref tracks[first];
+            if (track.Object.GetType() != typeof(StoryboardObject) || track.Length == 0 ||
+                channels[track.First].Type != Event.Fade)
+            {
+                first++;
+                continue;
+            }
+
+            var fadeCount = channels[track.First].HasNext ? 2 : 1;
+            var steps = track.Length == 1 && track.Motion < 0 && channels[track.First].Instant;
+            var color = track.Length == fadeCount + 1 && channels[track.First + fadeCount].Type == Event.Color &&
+                        !channels[track.First + fadeCount].HasNext;
+            if (!color && track.Length != fadeCount)
+            {
+                first++;
+                continue;
+            }
+
+            var next = first + 1;
+            for (; next < tracks.Length; next++)
+            {
+                ref readonly var other = ref tracks[next];
+                if (other.Object.GetType() != typeof(StoryboardObject) ||
+                    other.Object.FrameStartTime != track.Object.FrameStartTime ||
+                    other.Object.FrameEndTime != track.Object.FrameEndTime ||
+                    other.Length != track.Length || (other.Motion < 0) != (track.Motion < 0))
+                    break;
+
+                ref readonly var fade = ref channels[other.First];
+                if (steps)
+                {
+                    if (fade.Type != Event.Fade || !fade.Instant)
+                        break;
+                }
+                else if (!channels[track.First].SameFade(fade) ||
+                         (fadeCount == 2 && !channels[track.First + 1].SameFade(channels[other.First + 1])) ||
+                         (color && !channels[track.First + fadeCount].SameClock(channels[other.First + fadeCount])))
+                    break;
+            }
+
+            var count = next - first;
+            if (count >= minimum)
+            {
+                result ??= new Batch[tracks.Length];
+                result[first] = steps
+                    ? new StepBatch(this, first, count)
+                    : new SharedBatch(this, first, count, color ? fadeCount : 0);
+            }
+            first = next;
+        }
+#endif
+        return result;
+    }
+
+    private abstract class Batch(int first, int count)
+    {
+        protected readonly int First = first;
+        public readonly int Count = count;
+        public virtual void Reset() { }
+        public abstract void Update(StoryboardFrameUpdater player, int index);
+    }
+
+    // With only instantaneous alpha changes, even invisible objects must remain
+    // in the public frame. Patch the snapshot in time order and copy it in Z order.
+    private sealed class StepBatch : Batch
+    {
+        private readonly (int Time, int Index)[] changes;
+        private readonly StoryboardSprite[] sprites;
+        private int cursor;
+
+        public StepBatch(StoryboardFrameUpdater player, int first, int count) : base(first, count)
+        {
+            sprites = new StoryboardSprite[count];
+            changes = new (int, int)[count];
+            for (var i = 0; i < count; i++)
+                changes[i] = (player.channels[player.tracks[first + i].First].Start, i);
+            Array.Sort(changes);
+        }
+
+        public override void Reset() => cursor = -1;
+
+        public override void Update(StoryboardFrameUpdater player, int index)
+        {
+            if (cursor < 0)
+            {
+                for (var i = 0; i < Count; i++)
+                    Refresh(player, i);
+                cursor = 0;
+                while (cursor < Count && changes[cursor].Time < player.time)
+                    cursor++;
+            }
+            else
+            {
+                // ValueCommand holds the start value at the exact instant.
+                while (cursor < Count && changes[cursor].Time < player.time)
+                    Refresh(player, changes[cursor++].Index);
+            }
+            if (player.output != null)
+                sprites.AsSpan().CopyTo(player.output.AsSpan(index, Count));
+        }
+
+        private void Refresh(StoryboardFrameUpdater player, int i)
+        {
+            ref readonly var track = ref player.tracks[First + i];
+            player.channels[track.First].Apply(track.Object, player.time);
+            track.Object.UpdateVisibility();
+            sprites[i] = new StoryboardSprite(track.Object);
+        }
+    }
+
+    private sealed class SharedBatch : Batch
+    {
+        private readonly int colorOffset;
+        private readonly float[] colors;
+        private readonly int[] packed;
+
+        public SharedBatch(StoryboardFrameUpdater player, int first, int count, int colorOffset) : base(first, count)
+        {
+            this.colorOffset = colorOffset;
+            if (colorOffset == 0 || !Vector.IsHardwareAccelerated)
+                return;
+
+            // Six planar arrays in a single allocation. Each lane is one sprite.
+            colors = new float[count * 6];
+            packed = new int[count];
+            for (var i = 0; i < count; i++)
+            {
+                ref readonly var c = ref player.channels[player.tracks[first + i].First + colorOffset];
+                var a = c.StartColor;
+                var b = c.EndColor;
+                colors[i] = a.X;
+                colors[i + count] = a.Y;
+                colors[i + 2 * count] = a.Z;
+                colors[i + 3 * count] = b.X - a.X;
+                colors[i + 4 * count] = b.Y - a.Y;
+                colors[i + 5 * count] = b.Z - a.Z;
+            }
+        }
+
+        public override void Update(StoryboardFrameUpdater player, int index)
+        {
+            ref readonly var first = ref player.tracks[First];
+            var fade = first.First;
+            if (player.channels[fade].HasNext && player.channels[fade + 1].Started(player.time))
+                fade++;
+            player.channels[fade].Apply(first.Object, player.time);
+            var alpha = first.Object.Color.W;
+            var progress = colorOffset == 0 ? 0 : player.channels[first.First + colorOffset].Progress(player.time);
+            // Interpolation stays in byte range only for non-overshooting easing.
+            var lanes = colors != null && progress is >= 0 and <= 1 ? Interpolate(progress) : 0;
+            for (var i = 0; i < Count; i++)
+            {
+                ref readonly var track = ref player.tracks[First + i];
+                var obj = track.Object;
+                if (i < lanes)
+                {
+                    var rgb = packed[i];
+                    obj.Color.X = (byte)rgb;
+                    obj.Color.Y = (byte)(rgb >> 8);
+                    obj.Color.Z = (byte)(rgb >> 16);
+                }
+                else if (colorOffset != 0)
+                {
+                    ref readonly var c = ref player.channels[track.First + colorOffset];
+                    obj.Color = ColorCommand.Interpolate(c.StartColor, c.EndColor, progress);
+                }
+                obj.Color.W = alpha;
+                if (track.Motion >= 0)
+                    player.ApplyMotion(track.Motion, obj);
+                obj.UpdateVisibility();
+                if (player.output != null)
+                    player.output[index + i] = new StoryboardSprite(obj);
+            }
+        }
+
+        private int Interpolate(float progress)
+        {
+            var t = new Vector<float>(progress);
+            var i = 0;
+            for (; i <= Count - Vector<float>.Count; i += Vector<float>.Count)
+            {
+                var r = Channel(i);
+                var g = Channel(Count + i);
+                var b = Channel(2 * Count + i);
+                (r | (g << 8) | (b << 16)).CopyTo(packed, i);
+            }
+            return i;
+
+            Vector<int> Channel(int offset) => Vector.ConvertToInt32(
+                new Vector<float>(colors, offset) + new Vector<float>(colors, offset + 3 * Count) * t);
+        }
+    }
+}

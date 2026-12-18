@@ -1,27 +1,66 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands;
-using ReOsuStoryboardPlayer.Core.Commands.Group;
 
 namespace ReOsuStoryboardPlayer.Core.Kernel;
 
 /// <summary>Playback index for storyboards whose command timelines are fixed after loading.</summary>
-internal sealed class StoryboardFrameUpdater
+internal sealed partial class StoryboardFrameUpdater
 {
     private readonly struct Track(StoryboardObject obj, int first, int length, string[] frames, int motion, uint initial)
     {
         public readonly StoryboardObject Object = obj;
+        public bool Dynamic => Length < 0;
         public readonly int First = first;
-        public readonly int Length = length;
+        public readonly int Length = obj.ContainTrigger || (obj.GetType() != typeof(StoryboardObject) && frames == null)
+            ? -1 : length;
         public readonly string[] Frames = frames;
         public readonly int Motion = motion;
         public readonly uint Initial = initial;
     }
 
-    private readonly record struct Motion(int Start, int End, int Period, int Step, int Offset);
+    private struct Motion(int start, int end, int period, int step, int offset)
+    {
+        private int segmentStart;
+        private int segment;
+
+        public int Sample(float time, out float progress)
+        {
+            if (time < start)
+            {
+                progress = 0;
+                return offset;
+            }
+
+            // Keep subtracting the loop origin before the segment offset. Changing
+            // the order of the subtractions can round fractional timestamps differently.
+            var elapsed = time - start;
+            var cacheable = time <= end && period <= 1 << 24 && elapsed < 1 << 24;
+            var local = elapsed - segmentStart;
+            if (cacheable && local >= 0 && local < step)
+            {
+                progress = local / step;
+                return offset + segment;
+            }
+
+            // At the exact end the loop wraps. Use the full calculation on jumps
+            // or when integer millisecond offsets no longer fit exactly in a float.
+            var wrapped = time > end ? period : elapsed % period;
+            var index = Math.Min((int)wrapped, period - 1) / step;
+            var within = wrapped - index * step;
+            if (cacheable)
+            {
+                segmentStart = (int)(elapsed - within);
+                segment = index;
+            }
+            progress = within / step;
+            return offset + index;
+        }
+    }
 
     // Interleaved coordinates avoid chasing two command objects for every particle.
     private readonly struct Key(MoveXCommand x, MoveYCommand y)
@@ -61,6 +100,7 @@ internal sealed class StoryboardFrameUpdater
     // The track index is its rank in Z order. Start events precede end events at
     // the same time so that both endpoints, including zero-duration sprites, are visible.
     private readonly record struct Boundary(float Time, int Track, bool Start);
+    private readonly Dictionary<StoryboardObject, int> mixedIndices;
     private readonly Boundary[] boundaries;
     private readonly ulong[] activeBits;
     private int nextBoundary;
@@ -80,16 +120,33 @@ internal sealed class StoryboardFrameUpdater
         Array.Sort(ordered, static (a, b) => a.Z.CompareTo(b.Z));
         tracks = new Track[ordered.Length];
         active = new int[ordered.Length];
-        activeBits = new ulong[(ordered.Length + 63) / 64];
-        boundaries = new Boundary[ordered.Length * 2];
+        if (Array.Exists(ordered, static obj => obj.ContainTrigger))
+            mixedIndices = new Dictionary<StoryboardObject, int>(ordered.Length, ReferenceEqualityComparer.Instance);
+        else
+        {
+            activeBits = new ulong[(ordered.Length + 63) / 64];
+            boundaries = new Boundary[ordered.Length * 2];
+        }
         updateTrack = UpdateTrack;
         var frameCache = new Dictionary<(string, string, int), string[]>();
         var entries = new List<PlaybackChannel>();
         for (var i = 0; i < ordered.Length; i++)
         {
             var obj = ordered[i];
-            boundaries[2 * i] = new Boundary(obj.FrameStartTime, i, true);
-            boundaries[2 * i + 1] = new Boundary(obj.FrameEndTime, i, false);
+            if (mixedIndices != null)
+            {
+                mixedIndices[obj] = i;
+                if (obj.ContainTrigger)
+                {
+                    tracks[i] = new Track(obj, 0, 0, null, -1, 0);
+                    continue;
+                }
+            }
+            else
+            {
+                boundaries[2 * i] = new Boundary(obj.FrameStartTime, i, true);
+                boundaries[2 * i + 1] = new Boundary(obj.FrameEndTime, i, false);
+            }
             var first = entries.Count;
             var motion = PrepareMotion(obj);
             // Flatten in event order. Short, non-overlapping channels can be
@@ -121,10 +178,13 @@ internal sealed class StoryboardFrameUpdater
                         frames[j] = animation.GetFramePath(j);
                 }
             }
-            var initial = FoldConstants(obj, entries, first);
+            var initial = mixedIndices == null ? FoldConstants(obj, entries, first) : 0;
             tracks[i] = new Track(obj, first, entries.Count - first, frames, motion, initial);
         }
         channels = entries.ToArray();
+        if (mixedIndices != null)
+            return;
+        batches = BuildBatches();
         Array.Sort(boundaries, static (a, b) =>
         {
             var order = a.Time.CompareTo(b.Time);
@@ -164,18 +224,19 @@ internal sealed class StoryboardFrameUpdater
     private int PrepareMotion(StoryboardObject obj)
     {
         var map = obj.CommandMap;
-        if (!map.TryGetValue(Event.Loop, out var loops) || loops.Count != 1 ||
-            loops[0] is not LoopCommand loop || loop.CostTime <= 0 ||
-            !map.TryGetValue(Event.MoveX, out var mx) || mx.Count != 1 || mx[0] is not LoopSubTimelineCommand ||
-            !map.TryGetValue(Event.MoveY, out var my) || my.Count != 1 || my[0] is not LoopSubTimelineCommand ||
-            mx[0].StartTime != loop.StartTime || my[0].StartTime != loop.StartTime ||
-            mx[0].EndTime != loop.EndTime || my[0].EndTime != loop.EndTime ||
-            !loop.SubCommands.TryGetValue(Event.MoveX, out var xs) || xs.Count == 0 ||
-            !loop.SubCommands.TryGetValue(Event.MoveY, out var ys) || xs.Count != ys.Count)
+        // Independent rotation/scale loops don't prevent pairing the two axes.
+        if (!map.TryGetValue(Event.MoveX, out var mx) || mx.Count != 1 || mx[0] is not LoopSubTimelineCommand xLoop ||
+            !map.TryGetValue(Event.MoveY, out var my) || my.Count != 1 || my[0] is not LoopSubTimelineCommand yLoop ||
+            !ReferenceEquals(xLoop.Loop, yLoop.Loop) || xLoop.Period <= 0 || xLoop.Period != yLoop.Period ||
+            xLoop.StartTime != yLoop.StartTime || xLoop.EndTime != yLoop.EndTime)
+            return -1;
+        var xs = xLoop.Timeline;
+        var ys = yLoop.Timeline;
+        if (xs.Count == 0 || xs.Count != ys.Count)
             return -1;
 
-        var step = loop.CostTime / xs.Count;
-        if (step == 0 || step * xs.Count != loop.CostTime)
+        var step = xLoop.Period / xs.Count;
+        if (step == 0 || step * xs.Count != xLoop.Period)
             return -1;
         for (var i = 0; i < xs.Count; i++)
         {
@@ -186,7 +247,7 @@ internal sealed class StoryboardFrameUpdater
                 return -1;
         }
 
-        motions.Add(new Motion(mx[0].StartTime, mx[0].EndTime, loop.CostTime, step, keys.Count));
+        motions.Add(new Motion(mx[0].StartTime, mx[0].EndTime, xLoop.Period, step, keys.Count));
         for (var i = 0; i < xs.Count; i++)
             keys.Add(new Key((MoveXCommand)xs[i], (MoveYCommand)ys[i]));
         return motions.Count - 1;
@@ -219,6 +280,20 @@ internal sealed class StoryboardFrameUpdater
             parallelOptions.MaxDegreeOfParallelism = Setting.UpdateThreadCount;
             Parallel.For(0, count, parallelOptions, updateTrack);
         }
+        else if (batches != null)
+        {
+            for (var i = 0; i < count;)
+            {
+                var batch = batches[active[i]];
+                if (batch == null)
+                    UpdateTrack(i++);
+                else
+                {
+                    batch.Update(this, i);
+                    i += batch.Count;
+                }
+            }
+        }
         else
         {
             for (var i = 0; i < count; i++)
@@ -229,8 +304,17 @@ internal sealed class StoryboardFrameUpdater
     private void SelectActive(float currentTime)
     {
         var objects = owner.UpdatingStoryboardObjects;
-        var changed = currentTime < time;
-        if (changed)
+        if (mixedIndices != null)
+        {
+            if (owner.SelectDynamic(currentTime))
+                for (var i = 0; i < objects.Count; i++)
+                    active[i] = mixedIndices[objects[i]];
+            return;
+        }
+
+        var rewind = currentTime < time;
+        var firstChanged = rewind ? 0 : tracks.Length;
+        if (rewind)
         {
             foreach (var obj in objects)
                 obj.CurrentUpdater = null;
@@ -252,6 +336,7 @@ internal sealed class StoryboardFrameUpdater
                 var obj = tracks[index].Object;
                 if (obj.FrameEndTime < currentTime)
                     continue; // The seek skipped this sprite entirely.
+                batches?[index]?.Reset();
                 obj.ResetTransform();
                 obj.CurrentUpdater = owner;
                 for (var bits = tracks[index].Initial; bits != 0; bits &= bits - 1)
@@ -265,14 +350,20 @@ internal sealed class StoryboardFrameUpdater
                 tracks[index].Object.CurrentUpdater = null;
                 word &= ~bit;
             }
-            changed = true;
+            firstChanged = Math.Min(firstChanged, index);
         }
 
-        if (!changed)
+        if (firstChanged == tracks.Length)
             return;
 
-        objects.Clear();
-        for (var i = 0; i < activeBits.Length; i++)
+        // Preserve unchanged Z ranks ahead of the first affected bitmap word.
+        // This also avoids rewriting thousands of references on a late insertion.
+        var wordIndex = firstChanged >> 6;
+        var prefix = wordIndex == 0 ? 0 : Array.BinarySearch(active, 0, objects.Count, wordIndex << 6);
+        if (prefix < 0)
+            prefix = ~prefix;
+        objects.RemoveRange(prefix, objects.Count - prefix);
+        for (var i = wordIndex; i < activeBits.Length; i++)
         {
             for (var bits = activeBits[i]; bits != 0; bits &= bits - 1)
             {
@@ -287,7 +378,7 @@ internal sealed class StoryboardFrameUpdater
     {
         ref readonly var track = ref tracks[active[index]];
         var obj = track.Object;
-        if (obj.GetType() != typeof(StoryboardObject) && track.Frames == null)
+        if (track.Dynamic)
         {
             obj.Update(time);
             if (output != null)
@@ -317,19 +408,20 @@ internal sealed class StoryboardFrameUpdater
         }
 
         if (track.Motion >= 0)
-        {
-            var motion = motions[track.Motion];
-            // At the exact loop endpoint Core wraps to zero. Later frames hold the final position.
-            var local = time < motion.Start ? 0 : time > motion.End ? motion.Period : (time - motion.Start) % motion.Period;
-            var i = Math.Min((int)local, motion.Period - 1) / motion.Step;
-            var progress = (local - i * motion.Step) / motion.Step;
-            keys[motion.Offset + i].Apply(obj, progress);
-        }
+            ApplyMotion(track.Motion, obj);
 
         obj.UpdateVisibility();
         if (track.Frames != null)
             ((StoryboardAnimation)obj).UpdateFrame(time, track.Frames);
         if (output != null)
             output[index] = new StoryboardSprite(obj);
+    }
+
+    private void ApplyMotion(int index, StoryboardObject obj)
+    {
+        // One motion belongs to one track, even when UpdateActive runs in parallel.
+        ref var motion = ref CollectionsMarshal.AsSpan(motions)[index];
+        var key = motion.Sample(time, out var progress);
+        CollectionsMarshal.AsSpan(keys)[key].Apply(obj, progress);
     }
 }

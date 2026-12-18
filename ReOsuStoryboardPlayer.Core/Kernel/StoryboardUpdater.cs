@@ -1,6 +1,7 @@
 ﻿using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands.Group.Trigger;
 using ReOsuStoryboardPlayer.Core.Utils;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -27,6 +28,7 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         public List<StoryboardObject> UpdatingStoryboardObjects { get; private set; }
 
         private StoryboardFrameUpdater playback;
+        private readonly Predicate<StoryboardObject> expired;
 
         /// <summary>
         /// Prepares a fixed storyboard for repeated playback. Finish editing the objects and
@@ -35,13 +37,13 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         public static StoryboardUpdater CreateForPlayback(List<StoryboardObject> objects)
         {
             var updater = new StoryboardUpdater(objects);
-            if (!objects.Exists(static obj => obj.ContainTrigger))
-                updater.playback = new StoryboardFrameUpdater(updater);
+            updater.playback = new StoryboardFrameUpdater(updater);
             return updater;
         }
 
         public StoryboardUpdater(List<StoryboardObject> objects)
         {
+            expired = RemoveExpired;
             //delete Background object if there is a normal Storyboard object which is same image file.
             var background_obj = objects.Where(c => c is StoryboardBackgroundObject).FirstOrDefault();
             if (objects.Any(c => c.ImageFilePath==background_obj?.ImageFilePath&&(!(c is StoryboardBackgroundObject))))
@@ -86,8 +88,9 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         {
             bool add = false;
 
-            foreach (var obj in need_resort_objects)
-                StoryboardObjectList.Remove(obj);
+            if (!need_resort_objects.IsEmpty)
+                foreach (var obj in need_resort_objects)
+                    StoryboardObjectList.Remove(obj);
 
             while (need_resort_objects.TryTake(out var obj))
             {
@@ -176,27 +179,33 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
             }
         }
 
-        // Keep the capturing delegates off the allocation-free playback path.
+        private bool RemoveExpired(StoryboardObject obj)
+        {
+            if (prev_time <= obj.FrameEndTime && prev_time >= obj.FrameStartTime)
+                return false;
+            obj.CurrentUpdater = null;
+            return true;
+        }
+
+        // Triggers may change lifetimes during playback. Keep the original scan,
+        // activation and listener reset semantics for the entire mixed storyboard.
+        internal bool SelectDynamic(float time)
+        {
+            var rewind = time < prev_time;
+            if (rewind)
+                Flush();
+            prev_time = time;
+            var changed = rewind || UpdatingStoryboardObjects.RemoveAll(expired) != 0;
+            if (!Scan(time))
+                return changed;
+
+            UpdatingStoryboardObjects.Sort(static (a, b) => a.Z - b.Z);
+            return true;
+        }
+
         private void UpdateDynamic(float current_time)
         {
-            if (current_time<prev_time)
-                Flush();
-            else
-                UpdatingStoryboardObjects.RemoveAll((obj) => (current_time>obj.FrameEndTime||current_time<obj.FrameStartTime)
-                &&(obj.CurrentUpdater=null)==null/*clean CurrentUpdater*/);
-
-            prev_time=current_time;
-
-            bool hasAdded = Scan(current_time);
-
-            if (hasAdded)
-            {
-                UpdatingStoryboardObjects.Sort((a, b) =>
-                {
-                    return a.Z-b.Z;
-                });
-            }
-
+            SelectDynamic(current_time);
             var need_parallel = UpdatingStoryboardObjects.Count>=Setting.ParallelUpdateObjectsLimitCount&&Setting.ParallelUpdateObjectsLimitCount!=0;
             ParallelableForeachExecutor.Foreach(need_parallel, UpdatingStoryboardObjects, obj => obj.Update(current_time));
         }

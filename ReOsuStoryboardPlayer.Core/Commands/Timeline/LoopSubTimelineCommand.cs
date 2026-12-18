@@ -6,9 +6,12 @@ namespace ReOsuStoryboardPlayer.Core.Commands
 {
     internal class LoopSubTimelineCommand : Command
     {
-        private LoopCommand loop_command;
+        private readonly LoopCommand loop_command;
+        internal LoopCommand Loop => loop_command;
 
-        private CommandTimeline timeline;
+        private readonly CommandTimeline timeline;
+        internal CommandTimeline Timeline => timeline;
+        internal int Period => CostTime;
 
         private readonly int CostTime;
 
