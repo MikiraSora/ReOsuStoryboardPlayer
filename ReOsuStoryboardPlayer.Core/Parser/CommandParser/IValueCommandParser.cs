@@ -1,6 +1,7 @@
 ﻿using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands;
 using ReOsuStoryboardPlayer.Core.Utils;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -12,19 +13,28 @@ namespace ReOsuStoryboardPlayer.Core.Parser.CommandParser
 
         public Command Parse(IEnumerable<string> data_arr, int StartTime, int EndTime, T StartValue, T EndValue)
         {
-            CMD command = new CMD();
+            var command = new CMD();
+            return Initialize(command, data_arr.ElementAt(1).ToInt(), StartTime, EndTime, StartValue, EndValue);
+        }
 
-            command.Easing=(EasingTypes)data_arr.ElementAt(1).ToInt();
+        internal static CMD Create(ReadOnlySpan<char> easing, int start, int end, T from, T to)
+        {
+            var command = new CMD();
+            return Initialize(command, int.Parse(easing), start, end, from, to);
+        }
 
+        private static CMD Initialize(CMD command, int easing, int start, int end, T from, T to)
+        {
+            command.Easing = (EasingTypes)easing;
             if (Setting.FunReverseEasing)
-                command.Easing=Interpolation.GetReverseEasing(command.Easing);
+                command.Easing = Interpolation.GetReverseEasing(command.Easing);
 
-            command.StartTime=StartTime;
-            command.EndTime=EndTime;
+            command.StartTime = start;
+            command.EndTime = end;
+            command.StartValue = from;
+            command.EndValue = to;
 
-            command.StartValue=StartValue;
-            command.EndValue=EndValue;
-
+            // osu! 兼容性要求保留反向时间。不要交换起止时间，也不要恢复下面已撤销的钳制。
             /*
             //????? fix for \357161 -> L30921..
             //????? discard for \511637 -> L81497..
@@ -42,6 +52,7 @@ namespace ReOsuStoryboardPlayer.Core.Parser.CommandParser
         {
             int start_time = data_arr.ElementAt(2).ToInt();
             int end_time = string.IsNullOrWhiteSpace(data_arr.ElementAt(3)) ? start_time : data_arr.ElementAt(3).ToInt();
+            // 多段指令沿用第一段的有符号时长，下一段从上一段的终点开始。
             int time_duration = end_time-start_time;
 
             int loop_count = (data_arr.Count()-4-ParamCount)/ParamCount;
