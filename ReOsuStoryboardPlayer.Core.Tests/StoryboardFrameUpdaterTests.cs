@@ -320,6 +320,39 @@ public class StoryboardFrameUpdaterTests
     }
 
     [Fact]
+    public void AdjustedBackgroundUsesCompiledCommandsWithoutFrameAllocations()
+    {
+        var background = new StoryboardBackgroundObject();
+        background.CalculateAndApplyBaseFrameTime();
+        background.AdjustScale(960);
+        var updater = StoryboardUpdater.CreateForPlayback([background]);
+        var frame = new StoryboardFrame(1);
+        updater.Update(0, frame);
+        updater.Update(1000, frame);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 300; i++)
+            updater.Update(i, frame);
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(1, frame.Count);
+        Assert.Equal(0.5f, frame.Sprites[0].Scale.X);
+        Assert.Equal(255, frame.Sprites[0].Color.W);
+    }
+
+    [Fact]
+    public void BackgroundInitializedAfterPlaybackIndexKeepsDynamicVisibility()
+    {
+        var background = new StoryboardBackgroundObject();
+        background.CalculateAndApplyBaseFrameTime();
+        var updater = StoryboardUpdater.CreateForPlayback([background]);
+        updater.Update(0);
+        Assert.Equal(0, background.Color.W);
+        background.AdjustScale(960);
+        updater.Update(100);
+        Assert.Equal(255, background.Color.W);
+        Assert.Equal(0.5f, background.Scale.X);
+    }
+
+    [Fact]
     public void BoundaryChangesDoNotAllocate()
     {
         var objects = Enumerable.Range(0, 300).Select(i => new StoryboardObject

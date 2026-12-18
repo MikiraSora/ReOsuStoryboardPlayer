@@ -16,11 +16,16 @@ internal sealed partial class StoryboardFrameUpdater
         public readonly StoryboardObject Object = obj;
         public bool Dynamic => Length < 0;
         public readonly int First = first;
-        public readonly int Length = obj.ContainTrigger || (obj.GetType() != typeof(StoryboardObject) && frames == null)
-            ? -1 : length;
+        public readonly int Length = !obj.ContainTrigger && CanCompile(obj, frames) ? length : -1;
         public readonly string[] Frames = frames;
         public readonly int Motion = motion;
         public readonly uint Initial = initial;
+
+        // Once scaled, the built-in background delegates directly to the normal
+        // command timelines. Uninitialized backgrounds and overrides still need Update.
+        private static bool CanCompile(StoryboardObject obj, string[] frames) =>
+            obj.GetType() == typeof(StoryboardObject) || frames != null ||
+            (obj.GetType() == typeof(StoryboardBackgroundObject) && ((StoryboardBackgroundObject)obj).IsScaleAdjusted);
     }
 
     private struct Motion(int start, int end, int period, int step, int offset)

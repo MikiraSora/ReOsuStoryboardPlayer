@@ -8,6 +8,7 @@ namespace ReOsuStoryboardPlayer.Core.Base
     public class StoryboardBackgroundObject : StoryboardObject
     {
         private bool trick_init = false;
+        internal bool IsScaleAdjusted => trick_init;
 
         public StoryboardBackgroundObject()
         {
