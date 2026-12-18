@@ -8,8 +8,10 @@ namespace ReOsuStoryboardPlayer.Core.Kernel;
 // so that evaluation walks adjacent data instead of following command references.
 internal readonly struct PlaybackChannel
 {
-    private readonly CommandTimeline timeline;
-    private readonly Command command;
+    // A fallback needs either a timeline or one command. The compiled color
+    // endpoints use the space saved by keeping only one reference.
+    private readonly object source;
+    private readonly ByteVec4 from, to;
     private readonly int start, end;
     private readonly Event type;
     private readonly EasingTypes easing;
@@ -18,13 +20,13 @@ internal readonly struct PlaybackChannel
 
     public PlaybackChannel(CommandTimeline timeline)
     {
-        this.timeline = timeline;
+        source = timeline;
         type = Event.Unknown;
     }
 
     public PlaybackChannel(Command cmd, bool hasNext)
     {
-        command = cmd;
+        source = cmd;
         start = cmd.StartTime;
         end = cmd.EndTime;
         HasNext = hasNext;
@@ -49,11 +51,29 @@ internal readonly struct PlaybackChannel
         else if (kind == typeof(ColorCommand))
         {
             type = Event.Color;
-            easing = ((ColorCommand)cmd).Easing;
+            var c = (ColorCommand)cmd;
+            easing = c.Easing;
+            from = c.StartValue;
+            to = c.EndValue;
         }
         else
             type = Event.Unknown;
     }
+
+    public Event Type => type;
+
+    public bool CanInitializeOnce(StoryboardObject obj) => type switch
+    {
+        Event.AdditiveBlend => start == end || (start <= obj.FrameStartTime && end >= obj.FrameEndTime),
+        Event.Color => easing == EasingTypes.None && from.Equals(to),
+        Event.Move => FixedValue && !obj.CommandMap.ContainsKey(Event.MoveX) && !obj.CommandMap.ContainsKey(Event.MoveY),
+        Event.Scale => FixedValue && !obj.CommandMap.ContainsKey(Event.VectorScale),
+        Event.VectorScale => FixedValue && !obj.CommandMap.ContainsKey(Event.Scale),
+        Event.Fade or Event.Rotate => FixedValue,
+        _ => false,
+    };
+
+    private bool FixedValue => easing == EasingTypes.None && delta.X == 0 && delta.Y == 0;
 
     public bool Started(float time) => time >= start;
 
@@ -61,13 +81,13 @@ internal readonly struct PlaybackChannel
     {
         if (type == Event.Unknown)
         {
-            var selected = command ?? timeline.PickCommand(time);
+            var selected = source as Command ?? ((CommandTimeline)source).PickCommand(time);
             if (selected != null)
                 obj.ExecuteCommand(selected, time);
             return;
         }
 #if DEBUG
-        obj.MarkCommandExecuted(command);
+        obj.MarkCommandExecuted((Command)source);
 #endif
         if (type == Event.AdditiveBlend)
         {
@@ -85,8 +105,9 @@ internal readonly struct PlaybackChannel
             case Event.MoveY: obj.Postion.Y = origin.X + delta.X * progress; break;
             case Event.VectorScale: obj.Scale = origin + delta * progress; break;
             case Event.Color:
-                var c = (ColorCommand)command;
-                c.ApplyValue(obj, c.CalculateValue(progress));
+                var rgb = ColorCommand.Interpolate(from, to, progress);
+                rgb.W = obj.Color.W;
+                obj.Color = rgb;
                 break;
         }
     }

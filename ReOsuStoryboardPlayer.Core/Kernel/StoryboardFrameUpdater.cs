@@ -11,13 +11,14 @@ namespace ReOsuStoryboardPlayer.Core.Kernel;
 /// <summary>Playback index for storyboards whose command timelines are fixed after loading.</summary>
 internal sealed class StoryboardFrameUpdater
 {
-    private readonly struct Track(StoryboardObject obj, int first, int length, string[] frames, int motion)
+    private readonly struct Track(StoryboardObject obj, int first, int length, string[] frames, int motion, uint initial)
     {
         public readonly StoryboardObject Object = obj;
         public readonly int First = first;
         public readonly int Length = length;
         public readonly string[] Frames = frames;
         public readonly int Motion = motion;
+        public readonly uint Initial = initial;
     }
 
     private readonly record struct Motion(int Start, int End, int Period, int Step, int Offset);
@@ -44,7 +45,14 @@ internal sealed class StoryboardFrameUpdater
         }
 
         private static float Ease(EasingTypes easing, float progress) =>
-            progress is <= 0 or >= 1 ? progress : (float)Interpolation.ApplyEasing(easing, progress);
+            progress is <= 0 or >= 1 ? progress : easing switch
+            {
+                EasingTypes.None => progress,
+                EasingTypes.In or EasingTypes.InQuad => progress * progress,
+                // Preserve the double intermediate used by Interpolation.ApplyEasing.
+                EasingTypes.Out or EasingTypes.OutQuad => (float)(progress * (2d - progress)),
+                _ => (float)Interpolation.ApplyEasing(easing, progress)
+            };
     }
 
     private readonly List<Motion> motions = new();
@@ -113,7 +121,8 @@ internal sealed class StoryboardFrameUpdater
                         frames[j] = animation.GetFramePath(j);
                 }
             }
-            tracks[i] = new Track(obj, first, entries.Count - first, frames, motion);
+            var initial = FoldConstants(obj, entries, first);
+            tracks[i] = new Track(obj, first, entries.Count - first, frames, motion, initial);
         }
         channels = entries.ToArray();
         Array.Sort(boundaries, static (a, b) =>
@@ -121,6 +130,33 @@ internal sealed class StoryboardFrameUpdater
             var order = a.Time.CompareTo(b.Time);
             return order != 0 ? order : b.Start.CompareTo(a.Start);
         });
+    }
+
+    // An object's activation and backward seeks both run ResetTransform. Evaluate
+    // independent constants there and keep the source commands intact. The mask
+    // only contains built-in events (Move through VectorScale).
+    private static uint FoldConstants(StoryboardObject obj, List<PlaybackChannel> entries, int first)
+    {
+        if (obj.GetType() != typeof(StoryboardObject))
+            return 0;
+        uint mask = 0;
+        for (var j = first; j < entries.Count; j++)
+        {
+            var ch = entries[j];
+            // A custom command or a complex timeline could write another channel.
+            if (ch.Type == Event.Unknown)
+                return 0;
+            if (!ch.HasNext && (j == first || !entries[j - 1].HasNext) && ch.CanInitializeOnce(obj))
+                mask |= 1u << (int)ch.Type;
+        }
+        if (mask == 0)
+            return 0;
+        var target = first;
+        for (var j = first; j < entries.Count; j++)
+            if ((mask & (1u << (int)entries[j].Type)) == 0)
+                entries[target++] = entries[j];
+        entries.RemoveRange(target, entries.Count - target);
+        return mask;
     }
 
     // Dense particle systems often animate X and Y on the same evenly spaced loop.
@@ -218,6 +254,8 @@ internal sealed class StoryboardFrameUpdater
                     continue; // The seek skipped this sprite entirely.
                 obj.ResetTransform();
                 obj.CurrentUpdater = owner;
+                for (var bits = tracks[index].Initial; bits != 0; bits &= bits - 1)
+                    obj.CommandMap[(Event)BitOperations.TrailingZeroCount(bits)][0].Execute(obj, currentTime);
                 word |= bit;
             }
             else
@@ -259,6 +297,8 @@ internal sealed class StoryboardFrameUpdater
 
 #if DEBUG
         obj.ClearExecutedCommands();
+        for (var bits = track.Initial; bits != 0; bits &= bits - 1)
+            obj.MarkCommandExecuted(obj.CommandMap[(Event)BitOperations.TrailingZeroCount(bits)][0]);
 #endif
         var sequence = channels.AsSpan(track.First, track.Length);
         for (var i = 0; i < sequence.Length; i++)

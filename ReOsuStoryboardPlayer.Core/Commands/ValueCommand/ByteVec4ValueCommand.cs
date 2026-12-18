@@ -17,24 +17,15 @@ namespace ReOsuStoryboardPlayer.Core.Commands
             @object.Color.Z=value.Z;
         }
 
-        public override ByteVec4 CalculateValue(float normalize_value)
+        public override ByteVec4 CalculateValue(float normalize_value) =>
+            Interpolate(StartValue, EndValue, normalize_value);
+
+        internal static ByteVec4 Interpolate(ByteVec4 start, ByteVec4 end, float progress) => new()
         {
-            //ByteVec4 Distance = EndValue-StartValue;
-
-            var dx = EndValue.X-StartValue.X;
-            var dy = EndValue.Y-StartValue.Y;
-            var dz = EndValue.Z-StartValue.Z;
-            //var dw = EndValue.w-StartValue.w;
-
-            ByteVec4 temp = new ByteVec4
-            {
-                X=(byte)Math.Max(0, Math.Min((StartValue.X+dx*normalize_value), 255)),
-                Y=(byte)Math.Max(0, Math.Min((StartValue.Y+dy*normalize_value), 255)),
-                Z=(byte)Math.Max(0, Math.Min((StartValue.Z+dz*normalize_value), 255))
-            };
-
-            return temp;
-        }
+            X = (byte)Math.Clamp(start.X + (end.X - start.X) * progress, 0f, 255f),
+            Y = (byte)Math.Clamp(start.Y + (end.Y - start.Y) * progress, 0f, 255f),
+            Z = (byte)Math.Clamp(start.Z + (end.Z - start.Z) * progress, 0f, 255f)
+        };
 
         public override void OnSerialize(BinaryWriter stream, StringCacheTable cache)
         {

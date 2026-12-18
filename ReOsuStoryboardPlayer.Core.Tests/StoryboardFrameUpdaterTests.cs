@@ -220,6 +220,68 @@ public class StoryboardFrameUpdaterTests
     }
 
     [Fact]
+    public void ConstantChannelsSurviveActivationSeeksAndAnimatedAlpha()
+    {
+        var sprite = new StoryboardObject { FrameStartTime = 10, FrameEndTime = 90, ImageFilePath = "fixed" };
+        var tint = new ByteVec4(17, 86, 240, 0);
+        sprite.AddCommand(new ColorCommand { StartTime = 35, EndTime = 65, StartValue = tint, EndValue = tint });
+        sprite.AddCommand(new ScaleCommand { StartTime = 25, EndTime = 75, StartValue = 2, EndValue = 2 });
+        sprite.AddCommand(new AdditiveBlendCommand { StartTime = 10, EndTime = 90 });
+        sprite.AddCommand(new FadeCommand { StartTime = 10, EndTime = 90, EndValue = 1 });
+        var playback = StoryboardUpdater.CreateForPlayback([sprite]);
+        var frame = new StoryboardFrame();
+        foreach (var time in new[] { 0, 10, 45, 90, 91, 80, 35, 9, 25, 90 })
+        {
+            playback.Update(time, frame);
+            if (time < 10 || time > 90)
+            {
+                Assert.Equal(0, frame.Count);
+                continue;
+            }
+
+            var sample = frame.Sprites[0];
+            Assert.Equal(new Vector(2, 2), sample.Scale);
+            Assert.True(sample.IsAdditive);
+            Assert.Equal(new ByteVec4(17, 86, 240, (byte)((time - 10) / 80f * 255)), sample.Color);
+#if DEBUG
+            Assert.Equal(4, sprite.ExecutedCommands.Count);
+#endif
+        }
+        Assert.Equal(4, sprite.CommandMap.Count);
+    }
+
+    [Fact]
+    public void ChannelReductionPreservesOverwritesAndPairedConstants()
+    {
+        static StoryboardObject Create()
+        {
+            var sprite = new StoryboardObject { FrameStartTime = 0, FrameEndTime = 100, ImageFilePath = "mixed" };
+            sprite.AddCommand(new ScaleCommand { EndTime = 100, EndValue = 2 });
+            sprite.AddCommand(new VectorScaleCommand { EndTime = 100, StartValue = new Vector(3, 4),
+                EndValue = new Vector(3, 4) });
+            sprite.AddCommand(new FadeCommand { EndTime = 20, StartValue = 0.5f, EndValue = 0.5f });
+            sprite.AddCommand(new FadeCommand { StartTime = 60, EndTime = 100, StartValue = 1, EndValue = 1 });
+            sprite.AddCommand(new RotateCommand { StartTime = 30, EndTime = 30, EndValue = 2 });
+            sprite.AddCommand(new ColorCommand { EndTime = 100, StartValue = new ByteVec4(240, 0, 10, 0),
+                EndValue = new ByteVec4(0, 255, 90, 0), Easing = EasingTypes.OutBack });
+            sprite.AddCommand(new AdditiveBlendCommand { StartTime = 20, EndTime = 60 });
+            return sprite;
+        }
+
+        var reference = new StoryboardUpdater([Create()]);
+        var playback = StoryboardUpdater.CreateForPlayback([Create()]);
+        foreach (var time in new[] { 0, 20, 30, 30.1f, 59.9f, 60, 61, 100, 40, 80 })
+        {
+            reference.Update(time);
+            playback.Update(time);
+            var expected = reference.UpdatingStoryboardObjects[0];
+            var actual = playback.UpdatingStoryboardObjects[0];
+            Assert.Equal((expected.Scale, expected.Color, expected.Rotate, expected.IsAdditive),
+                (actual.Scale, actual.Color, actual.Rotate, actual.IsAdditive));
+        }
+    }
+
+    [Fact]
     public void BoundaryIndexMatchesInclusiveLifetimesAcrossWordsAndSeeks()
     {
         var objects = Enumerable.Range(0, 195).Select(i => new StoryboardObject
