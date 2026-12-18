@@ -19,6 +19,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ReOsuStoryboardPlayer.WPFCo
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ReOsuStoryboardPlayer.Core.Benchmark", "ReOsuStoryboardPlayer.Core.Benchmark\ReOsuStoryboardPlayer.Core.Benchmark.csproj", "{6F503A35-76E6-49D9-B5AC-8699B4B81A77}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "ReOsuStoryboardPlayer.Core.Tests", "ReOsuStoryboardPlayer.Core.Tests\ReOsuStoryboardPlayer.Core.Tests.csproj", "{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}"
+EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SaarFFmpeg", "Dependencies\SaarFFmpeg\SaarFFmpeg\SaarFFmpeg.csproj", "{E399AA80-F5DE-42D3-996F-4ADE4192BA0F}"
 EndProject
 Global
@@ -160,6 +162,24 @@ Global
 		{6F503A35-76E6-49D9-B5AC-8699B4B81A77}.Release|x64.Build.0 = Release|Any CPU
 		{6F503A35-76E6-49D9-B5AC-8699B4B81A77}.Release|x86.ActiveCfg = Release|Any CPU
 		{6F503A35-76E6-49D9-B5AC-8699B4B81A77}.Release|x86.Build.0 = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Build|Any CPU.ActiveCfg = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Build|Any CPU.Build.0 = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Build|x64.ActiveCfg = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Build|x64.Build.0 = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Build|x86.ActiveCfg = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Build|x86.Build.0 = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Debug|x64.Build.0 = Debug|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Debug|x86.Build.0 = Debug|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Release|x64.ActiveCfg = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Release|x64.Build.0 = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Release|x86.ActiveCfg = Release|Any CPU
+		{39A8201B-B1BD-4BCA-8455-2BE76EEB76F3}.Release|x86.Build.0 = Release|Any CPU
 		{E399AA80-F5DE-42D3-996F-4ADE4192BA0F}.Build|Any CPU.ActiveCfg = Debug|Any CPU
 		{E399AA80-F5DE-42D3-996F-4ADE4192BA0F}.Build|Any CPU.Build.0 = Debug|Any CPU
 		{E399AA80-F5DE-42D3-996F-4ADE4192BA0F}.Build|x64.ActiveCfg = Debug|Any CPU

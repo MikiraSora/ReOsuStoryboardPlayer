@@ -4,7 +4,6 @@ using ReOsuStoryboardPlayer.Core.Utils;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading.Tasks;
 
 namespace ReOsuStoryboardPlayer.Core.Kernel
 {
@@ -27,10 +26,22 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         /// </summary>
         public List<StoryboardObject> UpdatingStoryboardObjects { get; private set; }
 
+        private StoryboardFrameUpdater playback;
+
+        /// <summary>
+        /// Prepares a fixed storyboard for repeated playback. Finish editing the objects and
+        /// their commands before calling this method. Trigger-driven timelines stay dynamic.
+        /// </summary>
+        public static StoryboardUpdater CreateForPlayback(List<StoryboardObject> objects)
+        {
+            var updater = new StoryboardUpdater(objects);
+            if (!objects.Exists(static obj => obj.ContainTrigger))
+                updater.playback = new StoryboardFrameUpdater(updater);
+            return updater;
+        }
+
         public StoryboardUpdater(List<StoryboardObject> objects)
         {
-            StoryboardObjectList=new List<StoryboardObject>();
-
             //delete Background object if there is a normal Storyboard object which is same image file.
             var background_obj = objects.Where(c => c is StoryboardBackgroundObject).FirstOrDefault();
             if (objects.Any(c => c.ImageFilePath==background_obj?.ImageFilePath&&(!(c is StoryboardBackgroundObject))))
@@ -153,6 +164,15 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         /// </summary>
         /// <param name="current_time"></param>
         public void Update(float current_time)
+        {
+            if (playback != null)
+                playback.Update(current_time);
+            else
+                UpdateDynamic(current_time);
+        }
+
+        // Keep the capturing delegates off the allocation-free playback path.
+        private void UpdateDynamic(float current_time)
         {
             if (current_time<prev_time)
                 Flush();

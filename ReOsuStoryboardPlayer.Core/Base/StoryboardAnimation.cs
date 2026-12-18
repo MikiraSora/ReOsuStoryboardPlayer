@@ -19,19 +19,22 @@ namespace ReOsuStoryboardPlayer.Core.Base
         public override void Update(float current_time)
         {
             base.Update(current_time);
+            UpdateFrame(current_time, null);
+        }
 
-            var current_frame_index = (current_time - FrameStartTime) / FrameDelay;
+        public string GetFramePath(int index) => FrameBaseImagePath + index + FrameFileExtension;
 
-            current_frame_index = (int) (LoopType == LoopType.LoopForever
-                ? current_frame_index % FrameCount
-                : Math.Min(current_frame_index, FrameCount - 1));
-
-            var result = Math.Max(0, (int) current_frame_index);
-
-            if (prev_frame_index != result)
-                ImageFilePath = StringPool.Shared.GetOrAdd(FrameBaseImagePath + result + FrameFileExtension);
-
-            prev_frame_index = result;
+        internal void UpdateFrame(float time, string[] paths)
+        {
+            var frame = (time - FrameStartTime) / FrameDelay;
+            var index = Math.Max(0, (int)(LoopType == LoopType.LoopForever
+                ? frame % FrameCount
+                : Math.Min(frame, FrameCount - 1)));
+            if (paths != null)
+                ImageFilePath = paths[index];
+            else if (prev_frame_index != index)
+                ImageFilePath = StringPool.Shared.GetOrAdd(GetFramePath(index));
+            prev_frame_index = index;
         }
 
         public override void OnSerialize(BinaryWriter stream, StringCacheTable cache)

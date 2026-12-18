@@ -73,8 +73,7 @@ namespace ReOsuStoryboardPlayer.Core.Base
         public virtual void Update(float current_time)
         {
 #if DEBUG
-            ExecutedCommands.ForEach(c => c.IsExecuted = false);
-            ExecutedCommands.Clear();
+            ClearExecutedCommands();
 #endif
             foreach (var pair in CommandMap)
             {
@@ -84,13 +83,20 @@ namespace ReOsuStoryboardPlayer.Core.Base
                 if (command == null)
                     continue;
 
-                command.Execute(this, current_time);
-#if DEBUG
-                MarkCommandExecuted(command);
-#endif
+                ExecuteCommand(command, current_time);
             }
 
-            IsVisible = Color.W != 0;
+            UpdateVisibility();
+        }
+
+        internal void UpdateVisibility() => IsVisible = Color.W != 0;
+
+        internal void ExecuteCommand(Command command, float time)
+        {
+            command.Execute(this, time);
+#if DEBUG
+            MarkCommandExecuted(command);
+#endif
         }
 
         /// <summary>
@@ -252,6 +258,13 @@ namespace ReOsuStoryboardPlayer.Core.Base
         public List<Command> ExecutedCommands = new List<Command>();
 
         public bool DebugShow = true;
+
+        internal void ClearExecutedCommands()
+        {
+            foreach (var command in ExecutedCommands)
+                command.IsExecuted = false;
+            ExecutedCommands.Clear();
+        }
 
         internal void MarkCommandExecuted(Command command, bool is_exec = true)
         {
