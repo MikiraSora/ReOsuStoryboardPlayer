@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using ReOsuStoryboardPlayer.Core.Base;
@@ -33,6 +34,7 @@ internal sealed partial class StoryboardFrameUpdater
         private int segmentStart;
         private int segment;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Sample(float time, out float progress)
         {
             if (time < start)
@@ -52,6 +54,11 @@ internal sealed partial class StoryboardFrameUpdater
                 return offset + segment;
             }
 
+            return SampleSegment(time, elapsed, cacheable, out progress);
+        }
+
+        private int SampleSegment(float time, float elapsed, bool cacheable, out float progress)
+        {
             // At the exact end the loop wraps. Use the full calculation on jumps
             // or when integer millisecond offsets no longer fit exactly in a float.
             var wrapped = time > end ? period : elapsed % period;
@@ -78,6 +85,7 @@ internal sealed partial class StoryboardFrameUpdater
         private readonly MoveYCommand commandY = y;
 #endif
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Apply(StoryboardObject obj, float progress)
         {
             obj.Postion.X = x0 + dx * Ease(easeX, progress);
@@ -88,6 +96,7 @@ internal sealed partial class StoryboardFrameUpdater
 #endif
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float Ease(EasingTypes easing, float progress) =>
             progress is <= 0 or >= 1 ? progress : easing switch
             {
@@ -277,6 +286,7 @@ internal sealed partial class StoryboardFrameUpdater
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void UpdateActive(int count)
     {
         if (Setting.UpdateThreadCount > 1 && Setting.ParallelUpdateObjectsLimitCount > 0 &&
@@ -379,6 +389,7 @@ internal sealed partial class StoryboardFrameUpdater
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void UpdateTrack(int index)
     {
         ref readonly var track = ref tracks[active[index]];
@@ -422,6 +433,7 @@ internal sealed partial class StoryboardFrameUpdater
             output[index] = new StoryboardSprite(obj);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ApplyMotion(int index, StoryboardObject obj)
     {
         // One motion belongs to one track, even when UpdateActive runs in parallel.

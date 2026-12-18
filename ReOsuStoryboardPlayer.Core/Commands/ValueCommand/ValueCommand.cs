@@ -3,6 +3,7 @@ using ReOsuStoryboardPlayer.Core.Serialization;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 
 namespace ReOsuStoryboardPlayer.Core.Commands
 {
@@ -12,6 +13,7 @@ namespace ReOsuStoryboardPlayer.Core.Commands
 
         public abstract IEqualityComparer EqualityComparer { get; }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static float Progress(float time, int start, int end, EasingTypes easing)
         {
             if (time <= start) return 0;

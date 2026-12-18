@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands;
 using ReOsuStoryboardPlayer.Core.PrimitiveValue;
@@ -100,21 +101,28 @@ internal readonly partial struct PlaybackChannel
     public bool SameFade(in PlaybackChannel other) =>
         SameClock(other) && origin.X == other.origin.X && delta.X == other.delta.X;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float Progress(float time) => ValueCommand.Progress(time, start, end, easing);
     public bool Started(float time) => time >= start;
 
+    private void ApplyFallback(StoryboardObject obj, float time)
+    {
+        if (source is PlaybackSequence sequence)
+        {
+            sequence.Apply(obj, time);
+            return;
+        }
+        var selected = source as Command ?? ((CommandTimeline)source).PickCommand(time);
+        if (selected != null)
+            obj.ExecuteCommand(selected, time);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Apply(StoryboardObject obj, float time)
     {
         if (type == Event.Unknown)
         {
-            if (source is PlaybackSequence sequence)
-            {
-                sequence.Apply(obj, time);
-                return;
-            }
-            var selected = source as Command ?? ((CommandTimeline)source).PickCommand(time);
-            if (selected != null)
-                obj.ExecuteCommand(selected, time);
+            ApplyFallback(obj, time);
             return;
         }
 #if DEBUG
