@@ -1,3 +1,5 @@
+using System;
+using System.Runtime.CompilerServices;
 using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands;
 
@@ -10,6 +12,8 @@ internal sealed class PlaybackSequence
     private readonly PlaybackChannel[] keys;
     private readonly int start, end, period, before, after;
     private int cursor;
+    private int cycle;
+    internal bool BuiltIn { get; } = true;
 
     internal bool SameScale(PlaybackSequence other)
     {
@@ -22,11 +26,30 @@ internal sealed class PlaybackSequence
         return true;
     }
 
-    internal bool TryRotation(int origin, int limit, int duration, out PlaybackChannel key)
+    internal ReadOnlySpan<PlaybackChannel> Keys => keys;
+    internal int Start => start;
+    internal int Period => period;
+
+    internal bool IsFadeLoop(StoryboardObject obj) =>
+        period > 0 && start <= obj.FrameStartTime && end >= obj.FrameEndTime &&
+        keys.Length == 2 && keys[0].Type == Event.Fade && keys[1].Type == Event.Fade;
+
+    internal bool MatchesRotation(int origin, int limit, int duration) =>
+        start == origin && end == limit && period == duration && before <= 0 && after >= period &&
+        keys.Length == 1 && keys[0].Type == Event.Rotate && keys[0].Start == 0 && keys[0].End == period;
+
+    // Integer cycle offsets are exactly representable up to 2^24 ms. Outside
+    // this range keep the original remainder, including on seeks and loop ends.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static float Wrap(float elapsed, int period, ref int cycle)
     {
-        key = keys[0];
-        return start == origin && end == limit && period == duration && period < int.MaxValue &&
-               keys.Length == 1 && key.Type == Event.Rotate && key.Linear && key.Start == 0 && key.End == period;
+        var local = elapsed - cycle;
+        if (local >= 0 && local < period && elapsed < 1 << 24)
+            return local;
+
+        local = elapsed % period;
+        cycle = elapsed < 1 << 24 ? (int)(elapsed - local) : 0;
+        return local;
     }
 
     public static PlaybackSequence Compile(CommandTimeline timeline, LoopSubTimelineCommand loop = null)
@@ -54,6 +77,8 @@ internal sealed class PlaybackSequence
         for (var i = 0; i < timeline.Count; i++)
         {
             var key = new PlaybackChannel(timeline[i], false);
+            if (key.Type == Event.Unknown && key.Sequence?.BuiltIn != true)
+                BuiltIn = false;
             if (count == 0 || !key.RepeatsEndOf(compiled[count - 1]))
                 compiled[count++] = key;
         }
@@ -65,7 +90,7 @@ internal sealed class PlaybackSequence
     public void Apply(StoryboardObject obj, float time)
     {
         if (period != 0)
-            time = time < start ? before : time > end ? after : (time - start) % period;
+            time = time < start ? before : time > end ? after : Wrap(time - start, period, ref cycle);
         var i = cursor;
         if (keys.Length > 1)
         {

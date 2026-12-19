@@ -29,7 +29,9 @@ internal readonly partial struct PlaybackChannel
             this = merged;
             return;
         }
-        source = PlaybackSequence.Compile(timeline) ?? (object)timeline;
+        source = timeline.Overlay
+            ? new Overlay(timeline)
+            : PlaybackSequence.Compile(timeline) ?? (object)timeline;
 #endif
         type = Event.Unknown;
     }
@@ -93,7 +95,7 @@ internal readonly partial struct PlaybackChannel
 
     public int Start => start;
     public int End => end;
-    public bool Linear => easing == EasingTypes.None;
+    public EasingTypes Easing => easing;
     public float StartValue => origin.X;
     public float Change => delta.X;
     public PlaybackSequence Sequence => source as PlaybackSequence;
@@ -122,6 +124,64 @@ internal readonly partial struct PlaybackChannel
     public float Progress(float time) => ValueCommand.Progress(time, start, end, easing);
     public bool Started(float time) => time >= start;
 
+    // Only a start or an end can change the selected command. Keep the open
+    // interval around the last sample so seeks and exact ties remain correct.
+    private sealed class Overlay(CommandTimeline timeline)
+    {
+        private float lower, upper;
+        private Command selected;
+
+        public Command Pick(float time) =>
+            time > lower && time < upper ? selected : Refresh(time);
+
+        private Command Refresh(float time)
+        {
+            // Before the first start and after the whole timeline Core
+            // chooses the first and last commands respectively.
+            if (time < timeline.StartTime || time > timeline.EndTime)
+            {
+                lower = time < timeline.StartTime ? float.NegativeInfinity :
+                    System.Math.Max(timeline.StartTime, timeline.EndTime);
+                upper = time < timeline.StartTime ? timeline.StartTime : float.PositiveInfinity;
+                return selected = timeline.PickCommandOverlay(time);
+            }
+
+            // Locate the latest start. Exact starts can tie an earlier
+            // command across a gap, so defer them to the original picker.
+            var lo = 0;
+            var hi = timeline.Count;
+            while (lo + 1 < hi)
+            {
+                var mid = (lo + hi) >> 1;
+                if (time >= timeline[mid].StartTime)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            var key = timeline[lo];
+            if (time == key.StartTime || float.IsNaN(time))
+                return timeline.PickCommandOverlay(time);
+
+            // In a gap the preceding key holds its value. A nested command
+            // can end before an earlier one, restoring the earlier command.
+            lower = key.StartTime;
+            upper = hi < timeline.Count
+                ? System.Math.Min(timeline[hi].StartTime, timeline.EndTime)
+                : timeline.EndTime;
+            for (var i = lo; i >= 0; i--)
+            {
+                var candidate = timeline[i];
+                if (time <= candidate.EndTime)
+                {
+                    upper = System.Math.Min(upper, candidate.EndTime);
+                    return selected = candidate;
+                }
+                lower = System.Math.Max(lower, candidate.EndTime);
+            }
+            return selected = key;
+        }
+    }
+
     private void ApplyFallback(StoryboardObject obj, float time)
     {
         if (source is PlaybackSequence sequence)
@@ -129,7 +189,12 @@ internal readonly partial struct PlaybackChannel
             sequence.Apply(obj, time);
             return;
         }
-        var selected = source as Command ?? ((CommandTimeline)source).PickCommand(time);
+        var selected = source switch
+        {
+            Overlay overlay => overlay.Pick(time),
+            Command cmd => cmd,
+            _ => ((CommandTimeline)source).PickCommand(time)
+        };
         if (selected != null)
             obj.ExecuteCommand(selected, time);
     }

@@ -1,5 +1,8 @@
 using System;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using ByteVec4 = ReOsuStoryboardPlayer.Core.PrimitiveValue.ByteVec4;
 using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands;
 
@@ -19,17 +22,18 @@ internal sealed partial class StoryboardFrameUpdater
         {
             ref readonly var track = ref tracks[first];
             var loopFade = IsLoopFade(track);
-            if (loopFade || IsMotionParticle(track))
+            var layout = default(MotionLayout);
+            if (loopFade || TryMotionLayout(track, out layout))
             {
                 var end = first + 1;
-                while (end < tracks.Length && (loopFade ? IsLoopFade(tracks[end]) : IsMotionParticle(tracks[end], first)))
+                while (end < tracks.Length && (loopFade ? IsLoopFade(tracks[end]) : MatchesMotion(track, tracks[end], layout)))
                     end++;
                 if (end - first >= minimum)
                 {
                     result ??= new Batch[tracks.Length];
                     Batch batch = loopFade
                         ? new LoopFadeBatch(this, first, end - first)
-                        : new MotionBatch(this, first, end - first);
+                        : new MotionBatch(this, first, end - first, layout);
                     // Different lifetimes can leave any rank at the head of a run.
                     Array.Fill(result, batch, first, end - first);
                 }
@@ -87,6 +91,31 @@ internal sealed partial class StoryboardFrameUpdater
                     : new SharedBatch(this, first, count, color ? fadeCount : 0);
             }
             first = next;
+        }
+
+        for (var first = 0; first <= tracks.Length - minimum;)
+        {
+            // Skip whole specialized batches. Equal-lifetime batches only
+            // store their entry point at the first rank.
+            if (result?[first] is { } existing)
+            {
+                first += existing.Count;
+                continue;
+            }
+            if (!tracks[first].ChannelsOnly)
+            {
+                first++;
+                continue;
+            }
+            var end = first + 1;
+            while (end < tracks.Length && result?[end] == null && tracks[end].ChannelsOnly)
+                end++;
+            if (end - first >= minimum)
+            {
+                result ??= new Batch[tracks.Length];
+                Array.Fill(result, new DirectBatch(first, end - first), first, end - first);
+            }
+            first = end;
         }
 #endif
         return result;
@@ -188,26 +217,28 @@ internal sealed partial class StoryboardFrameUpdater
             var alpha = first.Object.Color.W;
             var progress = colorOffset == 0 ? 0 : player.channels[first.First + colorOffset].Progress(player.time);
             // Interpolation stays in byte range only for non-overshooting easing.
-            var lanes = colors != null && progress is >= 0 and <= 1 ? Interpolate(progress) : 0;
-            for (var i = 0; i < Count; i++)
+            var lanes = colors != null && progress is >= 0 and <= 1 && BitConverter.IsLittleEndian
+                ? Interpolate(progress, alpha) : 0;
+            var objects = CollectionsMarshal.AsSpan(player.owner.UpdatingStoryboardObjects).Slice(index, Count);
+            var motions = CollectionsMarshal.AsSpan(player.motions);
+            var keys = CollectionsMarshal.AsSpan(player.keys);
+            for (var i = 0; i < objects.Length; i++)
             {
-                ref readonly var track = ref player.tracks[First + i];
-                var obj = track.Object;
+                var obj = objects[i];
+                // SIMD packs R, G, B and the common alpha in ByteVec4 field order.
                 if (i < lanes)
+                    obj.Color = Unsafe.BitCast<int, ByteVec4>(packed[i]);
+                else
                 {
-                    var rgb = packed[i];
-                    obj.Color.X = (byte)rgb;
-                    obj.Color.Y = (byte)(rgb >> 8);
-                    obj.Color.Z = (byte)(rgb >> 16);
+                    if (colorOffset != 0)
+                    {
+                        ref readonly var c = ref player.channels[player.tracks[First + i].First + colorOffset];
+                        obj.Color = ColorCommand.Interpolate(c.StartColor, c.EndColor, progress);
+                    }
+                    obj.Color.W = alpha;
                 }
-                else if (colorOffset != 0)
-                {
-                    ref readonly var c = ref player.channels[track.First + colorOffset];
-                    obj.Color = ColorCommand.Interpolate(c.StartColor, c.EndColor, progress);
-                }
-                obj.Color.W = alpha;
-                if (track.Motion >= 0)
-                    player.ApplyMotion(track.Motion, obj);
+                if (first.Motion >= 0)
+                    motions[first.Motion + i].Apply(obj, player.time, keys);
                 obj.UpdateVisibility();
                 if (player.output != null)
                     player.output[index + i] = new StoryboardSprite(obj);
@@ -215,21 +246,44 @@ internal sealed partial class StoryboardFrameUpdater
             return index + Count;
         }
 
-        private int Interpolate(float progress)
+        private int Interpolate(float progress, byte alpha)
         {
             var t = new Vector<float>(progress);
+            var a = new Vector<int>(alpha << 24);
             var i = 0;
             for (; i <= Count - Vector<float>.Count; i += Vector<float>.Count)
             {
                 var r = Channel(i);
                 var g = Channel(Count + i);
                 var b = Channel(2 * Count + i);
-                (r | (g << 8) | (b << 16)).CopyTo(packed, i);
+                (r | (g << 8) | (b << 16) | a).CopyTo(packed, i);
             }
             return i;
 
             Vector<int> Channel(int offset) => Vector.ConvertToInt32(
                 new Vector<float>(colors, offset) + new Vector<float>(colors, offset + 3 * Count) * t);
+        }
+    }
+
+    // The remaining runs only need their own channels. Resolve the
+    // animation, motion and trigger checks once when building the run.
+    private sealed class DirectBatch(int first, int count) : Batch(first, count)
+    {
+        public override int Update(StoryboardFrameUpdater player, int index, int limit)
+        {
+            var now = player.time;
+            var entries = player.channels;
+            while (index < limit && (uint)(player.active[index] - First) < (uint)Count)
+            {
+                ref readonly var track = ref player.tracks[player.active[index]];
+                var obj = track.Object;
+                ApplyChannels(obj, entries.AsSpan(track.First, track.Length), now);
+                obj.UpdateVisibility();
+                if (player.output != null)
+                    player.output[index] = new StoryboardSprite(obj);
+                index++;
+            }
+            return index;
         }
     }
 }

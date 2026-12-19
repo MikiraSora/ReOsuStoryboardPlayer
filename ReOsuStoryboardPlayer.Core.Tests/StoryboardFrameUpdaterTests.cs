@@ -95,6 +95,43 @@ public class StoryboardFrameUpdaterTests
     }
 
     [Fact]
+    public void RetriggeringReusesAnExistingChannelWithoutFreezingItsCommands()
+    {
+        var obj = new StoryboardObject { FrameStartTime = 0, FrameEndTime = 1000 };
+        obj.AddCommand(new FadeCommand { EndTime = 1000, StartValue = .25f, EndValue = .25f });
+        var trigger = new TriggerCommand { EndTime = 1000, Condition = new GameStateTriggerCondition() };
+        trigger.AddSubCommand(new FadeCommand { EndTime = 100, EndValue = 1 });
+        trigger.UpdateSubCommand();
+        obj.AddCommand(trigger);
+        try
+        {
+            var player = StoryboardUpdater.CreateForPlayback([obj]);
+            var frame = new StoryboardFrame();
+            var channels = obj.CommandMap.Count;
+            void Check(float time, byte alpha)
+            {
+                player.Update(time, frame);
+                Assert.Equal(channels, obj.CommandMap.Count);
+                Assert.Equal(alpha, obj.Color.W);
+                Assert.Equal(alpha, frame.Sprites[0].Color.W);
+            }
+
+            Check(0, 63);
+            trigger.Trig(200);
+            Check(250, 127);
+            trigger.Trig(260);
+            Check(285, 63);
+            Check(335, 191);
+            Check(365, 63);
+            Check(0, 63);
+        }
+        finally
+        {
+            TriggerListener.DefaultListener.Remove(obj);
+        }
+    }
+
+    [Fact]
     public void MixedPlaybackExtendsATriggerAcrossFixedExpirationsAndRewinds()
     {
         var sprite = new StoryboardObject { Z = 80, FrameStartTime = 10, FrameEndTime = 100 };

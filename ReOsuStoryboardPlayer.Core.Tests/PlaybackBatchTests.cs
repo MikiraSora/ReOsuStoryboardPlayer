@@ -198,6 +198,90 @@ public class PlaybackBatchTests
         Compare(Build, [0, .001f, 1, 1.125f, 8, 15, 16, 17, 22, 30, 33, 45, 60, 62, 63, 64, 77, 88, 500, 501, 10, 70]);
     }
 
+    [Fact]
+    public void DenseOverlapsRespectGapsAndNestedKeysAcrossSeeks()
+    {
+        static List<StoryboardObject> Build()
+        {
+            var sprite = new StoryboardObject { FrameStartTime = -1, FrameEndTime = 4096 };
+            for (var i = 0; i < 360; i++)
+            {
+                var start = i * 10;
+                sprite.AddCommand(new VectorScaleCommand
+                {
+                    StartTime = start,
+                    EndTime = start + (i % 13 == 0 ? 35 : i % 7 == 0 ? 5 : 11),
+                    StartValue = new Vector(i, -i), EndValue = new Vector(i + 1, i + 2)
+                });
+            }
+            return [sprite];
+        }
+
+        Compare(Build, [-1, 0, 9.99f, 10, 10.125f, 21, 69, 75, 76, MathF.BitDecrement(80), 80,
+            MathF.BitIncrement(80), 1234, 3450, 3599.5f, 3602, 1850, 208, 206, 0, 17, 3500, 3512]);
+    }
+
+    [Fact]
+    public void OverlayCacheStopsAtTimelineEndEvenWhenLastKeyHasReversedTimes()
+    {
+        static List<StoryboardObject> Build()
+        {
+            var obj = new StoryboardObject { FrameEndTime = 100 };
+            obj.AddCommand(new FadeCommand { EndTime = 30, EndValue = .25f });
+            obj.AddCommand(new FadeCommand { StartTime = 20, EndTime = 45, EndValue = .5f });
+            obj.AddCommand(new FadeCommand { StartTime = 55, EndTime = 50, StartValue = .8f, EndValue = 1 });
+            return [obj];
+        }
+
+        Compare(Build, [21, 44, 46, 49, 50, MathF.BitIncrement(50), 51, 54, 55, 56, 48, 52, 41]);
+    }
+
+    [Fact]
+    public void OverlaysUseOriginalSelectionAtTiesGapsAndEndpoints()
+    {
+        static List<StoryboardObject> Build()
+        {
+            var obj = new StoryboardObject { FrameStartTime = -50, FrameEndTime = 200 };
+            obj.AddCommand(new FadeCommand { EndTime = 35, StartValue = .1f, EndValue = .6f });
+            obj.AddCommand(new FadeCommand { StartTime = 7, EndTime = 15, EndValue = .9f });
+            obj.AddCommand(new FadeCommand { StartTime = 7, EndTime = 20, StartValue = .5f, EndValue = .7f });
+            obj.AddCommand(new FadeCommand { StartTime = 50, EndTime = 50, StartValue = .35f, EndValue = 1 });
+            obj.AddCommand(new FadeCommand { StartTime = 73, EndTime = 103, StartValue = .2f, EndValue = .8f });
+            return [obj];
+        }
+
+        Compare(Build, [-1, 0, 1, 6, MathF.BitDecrement(7), 7, 7, MathF.BitIncrement(7), 8, 15, 15.01f, 18,
+            20, 20.01f, 31, 35, 36, 49.99f, 50, 50.01f, 66, 73, 75, 103, 110, 8, 9, 0, 55, 44]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void MotionWorksWithOptionalOpacityAndNonlinearTurns(int fades)
+    {
+        List<StoryboardObject> Build()
+        {
+            var sprites = new List<StoryboardObject>();
+            for (var i = 0; i < 64; i++)
+            {
+                var sprite = new StoryboardObject { Z = i, FrameStartTime = i / 2, FrameEndTime = 300 - i };
+                var loop = new LoopCommand { StartTime = i, LoopCount = 3 };
+                loop.AddSubCommand(new MoveXCommand { EndTime = 60, EndValue = i, Easing = EasingTypes.Out });
+                loop.AddSubCommand(new MoveYCommand { EndTime = 60, EndValue = -i, Easing = EasingTypes.In });
+                loop.AddSubCommand(new RotateCommand { EndTime = 60, EndValue = i * .5f, Easing = EasingTypes.InOutQuad });
+                loop.UpdateSubCommand();
+                sprite.AddCommand(loop);
+                if (fades != 0)
+                    sprite.AddCommand(new FadeCommand { StartTime = 5, EndTime = 90, EndValue = .85f, Easing = EasingTypes.InSine });
+                sprites.Add(sprite);
+            }
+            return sprites;
+        }
+
+        Compare(Build, [0, 2, 4, 5, 6, 31.125f, 59.99f, 60, 65, 79.75f, 119.5f, 120, 180, 180.01f,
+            220, 224, 243, 285, 310, 212, 2, 123]);
+    }
+
     private static void Compare(Func<List<StoryboardObject>> create, float[] times)
     {
         var reference = new StoryboardUpdater(create());

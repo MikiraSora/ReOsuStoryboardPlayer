@@ -16,6 +16,9 @@ internal sealed partial class StoryboardFrameUpdater
     {
         public readonly StoryboardObject Object = obj;
         public bool Dynamic => Length < 0;
+        public bool ChannelsOnly => !Dynamic && Motion < 0 && Frames == null;
+        // Only plain trigger objects can cache the order of their live timelines.
+        public int TriggerSlot => ~First;
         public readonly int First = first;
         public readonly int Length = !obj.ContainTrigger && CanCompile(obj, frames) ? length : -1;
         public readonly string[] Frames = frames;
@@ -32,53 +35,40 @@ internal sealed partial class StoryboardFrameUpdater
     private struct Motion(int start, int end, int period, int step, int offset)
     {
         private int segmentStart;
-        private int segment;
+        private int cycleStart;
+        private Key current;
+        private bool ready;
 
-        public bool TryRotation(PlaybackSequence sequence, out PlaybackChannel rotation) =>
-            sequence.TryRotation(start, end, period, out rotation);
+        public bool MatchesRotation(PlaybackSequence sequence) => sequence.MatchesRotation(start, end, period);
 
-        public int Period => period;
-
+        // Adjacent frames usually sample the same key. Return the wrapped time
+        // for a synchronized rotation, keeping both integer offsets relative to
+        // the loop origin to preserve the rounding of fractional timestamps.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public int Sample(float time, out float progress, out float wrapped)
+        public float Apply(StoryboardObject obj, float time, ReadOnlySpan<Key> keys)
         {
-            if (time < start)
-            {
-                progress = 0;
-                wrapped = 0;
-                return offset;
-            }
-
-            // Keep subtracting the loop origin before the segment offset. Changing
-            // the order of the subtractions can round fractional timestamps differently.
             var elapsed = time - start;
-            var cacheable = time <= end && period <= 1 << 24 && elapsed < 1 << 24;
             var local = elapsed - segmentStart;
-            if (cacheable && local >= 0 && local < step)
+            if (ready && time <= end && elapsed < 1 << 24 && local >= 0 && local < step)
             {
-                progress = local / step;
-                // This is the same integer cycle offset used by elapsed % period.
-                wrapped = elapsed - (segmentStart - segment * step);
-                return offset + segment;
+                current.Apply(obj, local / step);
+                return elapsed - cycleStart;
             }
-
-            return SampleSegment(time, elapsed, cacheable, out progress, out wrapped);
+            return ChangeSegment(obj, time, elapsed, keys);
         }
 
-        private int SampleSegment(float time, float elapsed, bool cacheable, out float progress, out float wrapped)
+        private float ChangeSegment(StoryboardObject obj, float time, float elapsed, ReadOnlySpan<Key> keys)
         {
-            // At the exact end the loop wraps. Use the full calculation on jumps
-            // or when integer millisecond offsets no longer fit exactly in a float.
-            wrapped = time > end ? period : elapsed % period;
+            // The exact end wraps. Later samples hold the final endpoint.
+            var wrapped = time < start ? 0 : time > end ? period : elapsed % period;
             var index = Math.Min((int)wrapped, period - 1) / step;
             var within = wrapped - index * step;
-            if (cacheable)
-            {
-                segmentStart = (int)(elapsed - within);
-                segment = index;
-            }
-            progress = within / step;
-            return offset + index;
+            ready = time >= start && time <= end && period <= 1 << 24 && elapsed < 1 << 24;
+            segmentStart = ready ? (int)(elapsed - within) : 0;
+            cycleStart = ready ? (int)(elapsed - wrapped) : 0;
+            current = keys[offset + index];
+            current.Apply(obj, within / step);
+            return wrapped;
         }
     }
 
@@ -96,8 +86,30 @@ internal sealed partial class StoryboardFrameUpdater
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Apply(StoryboardObject obj, float progress)
         {
-            obj.Postion.X = x0 + dx * Ease(easeX, progress);
-            obj.Postion.Y = y0 + dy * Ease(easeY, progress);
+            var x = progress;
+            var y = progress;
+            // Paired ease-in/out axes are common in curved paths. Preserve the
+            // double intermediate of the original ease-out calculation.
+            if (progress is > 0 and < 1)
+            {
+                if (easeX == EasingTypes.Out && easeY == EasingTypes.In)
+                {
+                    x = (float)(progress * (2d - progress));
+                    y = progress * progress;
+                }
+                else if (easeX == EasingTypes.In && easeY == EasingTypes.Out)
+                {
+                    x = progress * progress;
+                    y = (float)(progress * (2d - progress));
+                }
+                else
+                {
+                    x = Ease(easeX, progress);
+                    y = Ease(easeY, progress);
+                }
+            }
+            obj.Postion.X = x0 + dx * x;
+            obj.Postion.Y = y0 + dy * y;
 #if DEBUG
             obj.MarkCommandExecuted(commandX);
             obj.MarkCommandExecuted(commandY);
@@ -106,7 +118,7 @@ internal sealed partial class StoryboardFrameUpdater
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float Ease(EasingTypes easing, float progress) =>
-            progress is <= 0 or >= 1 ? progress : easing switch
+            easing switch
             {
                 EasingTypes.None => progress,
                 EasingTypes.In or EasingTypes.InQuad => progress * progress,
@@ -124,6 +136,7 @@ internal sealed partial class StoryboardFrameUpdater
     private readonly record struct Boundary(float Time, int Track, bool Start);
     private readonly Dictionary<StoryboardObject, int> mixedIndices;
     private readonly List<int> activeDynamic;
+    private readonly List<CommandTimeline[]> triggerChannels;
     private readonly Boundary[] boundaries;
     private readonly ulong[] activeBits;
     private int nextBoundary;
@@ -161,7 +174,20 @@ internal sealed partial class StoryboardFrameUpdater
                 mixedIndices[obj] = i;
                 if (obj.ContainTrigger)
                 {
-                    tracks[i] = new Track(obj, 0, 0, null, -1, 0);
+                    var slot = 0;
+#if !DEBUG
+                    if (obj.GetType() == typeof(StoryboardObject))
+                    {
+                        triggerChannels ??= new List<CommandTimeline[]>();
+                        var order = new CommandTimeline[obj.CommandMap.Count];
+                        obj.CommandMap.Values.CopyTo(order, 0);
+                        // Negative offsets index trigger timelines, leaving all
+                        // ordinary tracks with a non-negative channel offset.
+                        slot = ~triggerChannels.Count;
+                        triggerChannels.Add(order);
+                    }
+#endif
+                    tracks[i] = new Track(obj, slot, 0, null, -1, 0);
                     continue;
                 }
             }
@@ -221,7 +247,7 @@ internal sealed partial class StoryboardFrameUpdater
             }
             boundaries = ends.ToArray();
             activeBits = new ulong[(ordered.Length + 63) / 64];
-            activeDynamic = new List<int>();
+            activeDynamic = new List<int>(tracks.Length - ends.Count);
         }
         batches = BuildBatches();
         Array.Sort(boundaries, static (a, b) =>
@@ -242,8 +268,8 @@ internal sealed partial class StoryboardFrameUpdater
         for (var j = first; j < entries.Count; j++)
         {
             var ch = entries[j];
-            // A custom command or a complex timeline could write another channel.
-            if (ch.Type == Event.Unknown)
+            // A fallback or custom key can affect other channels, including inside a loop.
+            if (ch.Type == Event.Unknown && ch.Sequence?.BuiltIn != true)
                 return 0;
             if (!ch.HasNext && (j == first || !entries[j - 1].HasNext) && ch.CanInitializeOnce(obj))
                 mask |= 1u << (int)ch.Type;
@@ -252,7 +278,7 @@ internal sealed partial class StoryboardFrameUpdater
             return 0;
         var target = first;
         for (var j = first; j < entries.Count; j++)
-            if ((mask & (1u << (int)entries[j].Type)) == 0)
+            if (entries[j].Type == Event.Unknown || (mask & (1u << (int)entries[j].Type)) == 0)
                 entries[target++] = entries[j];
         entries.RemoveRange(target, entries.Count - target);
         return mask;
@@ -480,7 +506,8 @@ internal sealed partial class StoryboardFrameUpdater
         var obj = track.Object;
         if (track.Dynamic)
         {
-            obj.Update(time);
+            if (track.TriggerSlot < 0 || !TryUpdateTrigger(obj, triggerChannels[track.TriggerSlot]))
+                obj.Update(time);
             if (output != null)
                 output[index] = new StoryboardSprite(obj);
             return;
@@ -491,7 +518,21 @@ internal sealed partial class StoryboardFrameUpdater
         for (var bits = track.Initial; bits != 0; bits &= bits - 1)
             obj.MarkCommandExecuted(obj.CommandMap[(Event)BitOperations.TrailingZeroCount(bits)][0]);
 #endif
-        var sequence = channels.AsSpan(track.First, track.Length);
+        ApplyChannels(obj, channels.AsSpan(track.First, track.Length), time);
+
+        if (track.Motion >= 0)
+            ApplyMotion(track.Motion, obj);
+
+        obj.UpdateVisibility();
+        if (track.Frames != null)
+            ((StoryboardAnimation)obj).UpdateFrame(time, track.Frames);
+        if (output != null)
+            output[index] = new StoryboardSprite(obj);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ApplyChannels(StoryboardObject obj, ReadOnlySpan<PlaybackChannel> sequence, float time)
+    {
         for (var i = 0; i < sequence.Length; i++)
         {
             ref readonly var channel = ref sequence[i];
@@ -506,15 +547,25 @@ internal sealed partial class StoryboardFrameUpdater
             }
             channel.Apply(obj, time);
         }
+    }
 
-        if (track.Motion >= 0)
-            ApplyMotion(track.Motion, obj);
-
+    // Triggers add and remove command wrappers in the live timelines. Reuse
+    // their initial order only while the map still has the same channels.
+    private bool TryUpdateTrigger(StoryboardObject obj, CommandTimeline[] order)
+    {
+        if (obj.CommandMap.Count != order.Length)
+            return false;
+        foreach (var timeline in order)
+            if (timeline.Count == 0)
+                return false;
+        foreach (var timeline in order)
+        {
+            var command = timeline.PickCommand(time);
+            if (command != null)
+                obj.ExecuteCommand(command, time);
+        }
         obj.UpdateVisibility();
-        if (track.Frames != null)
-            ((StoryboardAnimation)obj).UpdateFrame(time, track.Frames);
-        if (output != null)
-            output[index] = new StoryboardSprite(obj);
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -522,7 +573,6 @@ internal sealed partial class StoryboardFrameUpdater
     {
         // One motion belongs to one track, even when UpdateActive runs in parallel.
         ref var motion = ref CollectionsMarshal.AsSpan(motions)[index];
-        var key = motion.Sample(time, out var progress, out _);
-        CollectionsMarshal.AsSpan(keys)[key].Apply(obj, progress);
+        motion.Apply(obj, time, CollectionsMarshal.AsSpan(keys));
     }
 }
