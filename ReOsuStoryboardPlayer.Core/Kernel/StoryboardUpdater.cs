@@ -59,7 +59,7 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
 
             objects.Sort((a, b) =>
             {
-                return a.FrameStartTime-b.FrameStartTime;
+                return a.FrameStartTime.CompareTo(b.FrameStartTime);
             });
 
             StoryboardObjectList=objects;

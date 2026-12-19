@@ -20,6 +20,7 @@ namespace ReOsuStoryboardPlayer.Tools.DefaultTools.ObjectInfoVisualizer
 
         private HashSet<TriggerCommand> trigger_status_cache = new HashSet<TriggerCommand>();
 
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public StoryboardObject SelectObject { get; set; }
 
         private Dictionary<Command, TreeNode> command_node_map = new Dictionary<Command, TreeNode>();
