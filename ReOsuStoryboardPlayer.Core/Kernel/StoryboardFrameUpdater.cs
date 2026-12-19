@@ -34,12 +34,18 @@ internal sealed partial class StoryboardFrameUpdater
         private int segmentStart;
         private int segment;
 
+        public bool TryRotation(PlaybackSequence sequence, out PlaybackChannel rotation) =>
+            sequence.TryRotation(start, end, period, out rotation);
+
+        public int Period => period;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public int Sample(float time, out float progress)
+        public int Sample(float time, out float progress, out float wrapped)
         {
             if (time < start)
             {
                 progress = 0;
+                wrapped = 0;
                 return offset;
             }
 
@@ -51,17 +57,19 @@ internal sealed partial class StoryboardFrameUpdater
             if (cacheable && local >= 0 && local < step)
             {
                 progress = local / step;
+                // This is the same integer cycle offset used by elapsed % period.
+                wrapped = elapsed - (segmentStart - segment * step);
                 return offset + segment;
             }
 
-            return SampleSegment(time, elapsed, cacheable, out progress);
+            return SampleSegment(time, elapsed, cacheable, out progress, out wrapped);
         }
 
-        private int SampleSegment(float time, float elapsed, bool cacheable, out float progress)
+        private int SampleSegment(float time, float elapsed, bool cacheable, out float progress, out float wrapped)
         {
             // At the exact end the loop wraps. Use the full calculation on jumps
             // or when integer millisecond offsets no longer fit exactly in a float.
-            var wrapped = time > end ? period : elapsed % period;
+            wrapped = time > end ? period : elapsed % period;
             var index = Math.Min((int)wrapped, period - 1) / step;
             var within = wrapped - index * step;
             if (cacheable)
@@ -115,6 +123,7 @@ internal sealed partial class StoryboardFrameUpdater
     // the same time so that both endpoints, including zero-duration sprites, are visible.
     private readonly record struct Boundary(float Time, int Track, bool Start);
     private readonly Dictionary<StoryboardObject, int> mixedIndices;
+    private readonly List<int> activeDynamic;
     private readonly Boundary[] boundaries;
     private readonly ulong[] activeBits;
     private int nextBoundary;
@@ -197,7 +206,23 @@ internal sealed partial class StoryboardFrameUpdater
         }
         channels = entries.ToArray();
         if (mixedIndices != null)
-            return;
+        {
+            // A bitmap represents unique Z ranks. Preserve the original sort for ties
+            // and for ranks whose subtraction can overflow the dynamic comparer.
+            if ((long)ordered[^1].Z - ordered[0].Z > int.MaxValue)
+                return;
+            var ends = new List<Boundary>(ordered.Length);
+            for (var i = 0; i < ordered.Length; i++)
+            {
+                if (i > 0 && ordered[i - 1].Z == ordered[i].Z)
+                    return;
+                if (!tracks[i].Dynamic)
+                    ends.Add(new Boundary(ordered[i].FrameEndTime, i, false));
+            }
+            boundaries = ends.ToArray();
+            activeBits = new ulong[(ordered.Length + 63) / 64];
+            activeDynamic = new List<int>();
+        }
         batches = BuildBatches();
         Array.Sort(boundaries, static (a, b) =>
         {
@@ -303,10 +328,7 @@ internal sealed partial class StoryboardFrameUpdater
                 if (batch == null)
                     UpdateTrack(i++);
                 else
-                {
-                    batch.Update(this, i);
-                    i += batch.Count;
-                }
+                    i = batch.Update(this, i, count);
             }
         }
         else
@@ -319,7 +341,7 @@ internal sealed partial class StoryboardFrameUpdater
     private void SelectActive(float currentTime)
     {
         var objects = owner.UpdatingStoryboardObjects;
-        if (mixedIndices != null)
+        if (activeBits == null)
         {
             if (owner.SelectDynamic(currentTime))
                 for (var i = 0; i < objects.Count; i++)
@@ -327,13 +349,16 @@ internal sealed partial class StoryboardFrameUpdater
             return;
         }
 
-        var rewind = currentTime < time;
+        var rewind = activeDynamic != null ? owner.BeginDynamic(currentTime) : currentTime < time;
         var firstChanged = rewind ? 0 : tracks.Length;
+        var lastChanged = rewind ? tracks.Length - 1 : -1;
+        var count = rewind ? 0 : objects.Count;
         if (rewind)
         {
             foreach (var obj in objects)
                 obj.CurrentUpdater = null;
             Array.Clear(activeBits);
+            activeDynamic?.Clear();
             nextBoundary = 0;
         }
 
@@ -357,6 +382,7 @@ internal sealed partial class StoryboardFrameUpdater
                 for (var bits = tracks[index].Initial; bits != 0; bits &= bits - 1)
                     obj.CommandMap[(Event)BitOperations.TrailingZeroCount(bits)][0].Execute(obj, currentTime);
                 word |= bit;
+                count++;
             }
             else
             {
@@ -364,29 +390,87 @@ internal sealed partial class StoryboardFrameUpdater
                     continue;
                 tracks[index].Object.CurrentUpdater = null;
                 word &= ~bit;
+                count--;
             }
             firstChanged = Math.Min(firstChanged, index);
+            lastChanged = Math.Max(lastChanged, index);
         }
 
+        if (activeDynamic != null)
+            SelectMixed(currentTime, ref firstChanged, ref lastChanged, ref count);
         if (firstChanged == tracks.Length)
             return;
 
-        // Preserve unchanged Z ranks ahead of the first affected bitmap word.
-        // This also avoids rewriting thousands of references on a late insertion.
-        var wordIndex = firstChanged >> 6;
-        var prefix = wordIndex == 0 ? 0 : Array.BinarySearch(active, 0, objects.Count, wordIndex << 6);
-        if (prefix < 0)
-            prefix = ~prefix;
-        objects.RemoveRange(prefix, objects.Count - prefix);
-        for (var i = wordIndex; i < activeBits.Length; i++)
+        // Only enumerate changed words. A late, long-lived particle layer can
+        // often be left in place, or shifted as a single overlapping copy.
+        var firstWord = firstChanged >> 6;
+        var endWord = (lastChanged >> 6) + 1;
+        var write = firstWord == 0 ? 0 : LowerBound(firstWord << 6);
+        var suffix = endWord == activeBits.Length ? objects.Count : LowerBound(endWord << 6);
+        var previous = objects.Count;
+        if (count > previous)
+            CollectionsMarshal.SetCount(objects, count);
+        if (suffix < previous && previous != count)
+        {
+            var n = previous - suffix;
+            Array.Copy(active, suffix, active, count - n, n);
+            var items = CollectionsMarshal.AsSpan(objects);
+            items.Slice(suffix, n).CopyTo(items.Slice(count - n));
+        }
+        if (count <= previous)
+            CollectionsMarshal.SetCount(objects, count);
+        var target = CollectionsMarshal.AsSpan(objects);
+        for (var i = firstWord; i < endWord; i++)
         {
             for (var bits = activeBits[i]; bits != 0; bits &= bits - 1)
             {
                 var index = i * 64 + BitOperations.TrailingZeroCount(bits);
-                active[objects.Count] = index;
-                objects.Add(tracks[index].Object);
+                active[write] = index;
+                target[write++] = tracks[index].Object;
             }
         }
+
+        int LowerBound(int rank)
+        {
+            var pos = Array.BinarySearch(active, 0, objects.Count, rank);
+            return pos < 0 ? ~pos : pos;
+        }
+    }
+
+    // Trigger commands can extend or shorten their owner's lifetime. Recheck
+    // only those live objects and keep the standard start scan and reset order.
+    private void SelectMixed(float currentTime, ref int first, ref int last, ref int count)
+    {
+        for (var i = activeDynamic.Count - 1; i >= 0; i--)
+        {
+            var rank = activeDynamic[i];
+            var obj = tracks[rank].Object;
+            if (currentTime >= obj.FrameStartTime && currentTime <= obj.FrameEndTime)
+                continue;
+            obj.CurrentUpdater = null;
+            activeDynamic[i] = activeDynamic[^1];
+            activeDynamic.RemoveAt(activeDynamic.Count - 1);
+            activeBits[rank >> 6] &= ~(1UL << (rank & 63));
+            first = Math.Min(first, rank);
+            last = Math.Max(last, rank);
+            count--;
+        }
+
+        var objects = owner.UpdatingStoryboardObjects;
+        var oldCount = objects.Count;
+        if (!owner.Scan(currentTime))
+            return;
+        for (var i = oldCount; i < objects.Count; i++)
+        {
+            var rank = mixedIndices[objects[i]];
+            if (tracks[rank].Dynamic)
+                activeDynamic.Add(rank);
+            activeBits[rank >> 6] |= 1UL << (rank & 63);
+            first = Math.Min(first, rank);
+            last = Math.Max(last, rank);
+            count++;
+        }
+        objects.RemoveRange(oldCount, objects.Count - oldCount);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -438,7 +522,7 @@ internal sealed partial class StoryboardFrameUpdater
     {
         // One motion belongs to one track, even when UpdateActive runs in parallel.
         ref var motion = ref CollectionsMarshal.AsSpan(motions)[index];
-        var key = motion.Sample(time, out var progress);
+        var key = motion.Sample(time, out var progress, out _);
         CollectionsMarshal.AsSpan(keys)[key].Apply(obj, progress);
     }
 }

@@ -9,6 +9,8 @@ using Xunit;
 
 namespace ReOsuStoryboardPlayer.Core.Tests;
 
+// Constructing or rewinding an updater resets the process-wide trigger listener.
+[Collection("Storyboard playback")]
 public class PlaybackBatchTests
 {
     private sealed class CustomSprite : StoryboardObject
@@ -99,6 +101,101 @@ public class PlaybackBatchTests
         }
         Compare(Build, [0, 7, 7.00001f, 11, 33, 44, 45, 46, 71, 103, 111, 120, 159, 199, 263,
             263.125f, 285, 310.99f, 311, 311.01f, 519, 800, 7.2f, 40, 195, 195.1f, 763, 205]);
+    }
+
+    [Fact]
+    public void IndependentFadeLoopsKeepTheirOwnPhasesAndActiveRanks()
+    {
+        static List<StoryboardObject> Build()
+        {
+            var sprites = new List<StoryboardObject>();
+            for (var i = 0; i < 143; i++)
+            {
+                var period = 19 + i % 11;
+                var split = period / 2;
+                var loop = new LoopCommand { StartTime = i % 7, LoopCount = 12 };
+                loop.AddSubCommand(new FadeCommand { EndTime = split, StartValue = .8f, EndValue = .1f });
+                loop.AddSubCommand(new FadeCommand
+                {
+                    StartTime = split, EndTime = period, StartValue = .1f, EndValue = i / 150f,
+                    Easing = i == 66 ? EasingTypes.Out : EasingTypes.None
+                });
+                loop.UpdateSubCommand();
+                var sprite = new StoryboardObject { Z = i, FrameStartTime = loop.StartTime, FrameEndTime = loop.EndTime };
+                sprite.AddCommand(loop);
+                sprites.Add(sprite);
+            }
+            return sprites;
+        }
+
+        Compare(Build, [-1, 0, 1, 5, 9, 9.5f, MathF.BitDecrement(19), 19, MathF.BitIncrement(19), 25, 115.5f,
+            227.9f, 228, 228.01f, 231, 299, 350, 390, 350, 19, 19, 0, 223.5f, 32.25f]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PhasedMotionAndSharedScaleRespectLoopBoundariesAndDistinctKeys(bool rotate)
+    {
+        List<StoryboardObject> Build()
+        {
+            var sprites = new List<StoryboardObject>();
+            for (var i = 0; i < 109; i++)
+            {
+                var sprite = new StoryboardObject { Z = i, FrameStartTime = i % 13, FrameEndTime = 321 - i % 30 };
+                sprite.AddCommand(new FadeCommand { StartTime = 4, EndTime = 40, EndValue = .75f });
+                sprite.AddCommand(new FadeCommand { StartTime = 265, EndTime = i % 2 == 0 ? 265 : 288, StartValue = .75f });
+                var move = new LoopCommand { StartTime = 11 + i % 7, LoopCount = 4 };
+                for (var k = 0; k < 2; k++)
+                {
+                    move.AddSubCommand(new MoveXCommand { StartTime = 31 * k, EndTime = 31 * (k + 1),
+                        StartValue = k * i, EndValue = 72 - k, Easing = k == 0 ? EasingTypes.In : EasingTypes.Out });
+                    move.AddSubCommand(new MoveYCommand { StartTime = 31 * k, EndTime = 31 * (k + 1),
+                        StartValue = 10 - k, EndValue = i + k, Easing = k == 0 ? EasingTypes.Out : EasingTypes.In });
+                }
+                if (rotate)
+                    move.AddSubCommand(new RotateCommand { EndTime = 62, StartValue = i * .12f, EndValue = -2.5f });
+                move.UpdateSubCommand();
+                sprite.AddCommand(move);
+                if (rotate)
+                {
+                    sprite.AddCommand(new AdditiveBlendCommand { StartTime = 10, EndTime = 225 });
+                    sprite.AddCommand(new VectorScaleCommand { StartValue = new Vector(1, 1), EndValue = new Vector(1, 1) });
+                    var size = new LoopCommand { StartTime = 38, LoopCount = 4 };
+                    size.AddSubCommand(new VectorScaleCommand { EndTime = 50, Easing = EasingTypes.In,
+                        StartValue = new Vector(.3f, 1), EndValue = new Vector(1, i == 52 ? .9f : .7f) });
+                    size.UpdateSubCommand();
+                    sprite.AddCommand(size);
+                    sprite.AddCommand(new VectorScaleCommand { StartTime = 241, EndTime = 278,
+                        StartValue = new Vector(2, 3), EndValue = new Vector(4, 1) });
+                }
+                sprites.Add(sprite);
+            }
+            return sprites;
+        }
+
+        Compare(Build, [0, 7, 10, 11, 13, 13.7f, 38, 41.99f, 42, 42.001f, 69, 73, 115.125f, 222.5f,
+            225, 238, 241, MathF.BitDecrement(259), 259, MathF.BitIncrement(259), 265, 265.01f, 302, 330, 205, 0, 77]);
+    }
+
+    [Fact]
+    public void InsertionsAndExpirationsPreserveUnchangedBitmapWords()
+    {
+        static List<StoryboardObject> Build()
+        {
+            var sprites = new List<StoryboardObject>();
+            for (var i = 0; i < 389; i++)
+            {
+                var start = i >= 190 ? 0 : i % 64;
+                var end = i >= 190 ? 500 : start + i % 17;
+                var sprite = new StoryboardObject { Z = i, FrameStartTime = start, FrameEndTime = end };
+                sprite.AddCommand(new MoveXCommand { EndTime = 500, EndValue = i });
+                sprites.Add(sprite);
+            }
+            return sprites;
+        }
+
+        Compare(Build, [0, .001f, 1, 1.125f, 8, 15, 16, 17, 22, 30, 33, 45, 60, 62, 63, 64, 77, 88, 500, 501, 10, 70]);
     }
 
     private static void Compare(Func<List<StoryboardObject>> create, float[] times)

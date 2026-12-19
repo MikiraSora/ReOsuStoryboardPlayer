@@ -11,6 +11,24 @@ internal sealed class PlaybackSequence
     private readonly int start, end, period, before, after;
     private int cursor;
 
+    internal bool SameScale(PlaybackSequence other)
+    {
+        if (other == null || keys.Length != other.keys.Length || start != other.start || end != other.end ||
+            period != other.period || before != other.before || after != other.after)
+            return false;
+        for (var i = 0; i < keys.Length; i++)
+            if (!keys[i].SameScale(other.keys[i]))
+                return false;
+        return true;
+    }
+
+    internal bool TryRotation(int origin, int limit, int duration, out PlaybackChannel key)
+    {
+        key = keys[0];
+        return start == origin && end == limit && period == duration && period < int.MaxValue &&
+               keys.Length == 1 && key.Type == Event.Rotate && key.Linear && key.Start == 0 && key.End == period;
+    }
+
     public static PlaybackSequence Compile(CommandTimeline timeline, LoopSubTimelineCommand loop = null)
     {
         if (timeline.Overlay || timeline.Count == 0 || loop is { Period: <= 0 })

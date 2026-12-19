@@ -18,6 +18,7 @@ using Xunit;
 
 namespace ReOsuStoryboardPlayer.Core.Tests;
 
+[Collection("Storyboard playback")]
 public class StoryboardFrameUpdaterTests
 {
     [Fact]
@@ -90,6 +91,48 @@ public class StoryboardFrameUpdaterTests
         finally
         {
             TriggerListener.DefaultListener.Remove(obj);
+        }
+    }
+
+    [Fact]
+    public void MixedPlaybackExtendsATriggerAcrossFixedExpirationsAndRewinds()
+    {
+        var sprite = new StoryboardObject { Z = 80, FrameStartTime = 10, FrameEndTime = 100 };
+        var trigger = new TriggerCommand { StartTime = 10, EndTime = 100, Condition = new GameStateTriggerCondition() };
+        trigger.AddSubCommand(new FadeCommand { EndTime = 75, EndValue = 1 });
+        trigger.UpdateSubCommand();
+        sprite.AddCommand(trigger);
+        try
+        {
+            var objects = Enumerable.Range(0, 195).Where(i => i != sprite.Z)
+                .Select(i => new StoryboardObject { Z = i, FrameStartTime = i % 45, FrameEndTime = 61 + i % 106 })
+                .Append(sprite).ToList();
+            var player = StoryboardUpdater.CreateForPlayback(objects);
+            var frame = new StoryboardFrame();
+            foreach (var t in new float[] { 0, 10, 65, 90, 100, 100.01f, 150, 165, 165.01f, 200, 0, 40 })
+            {
+                if (t == 90)
+                    trigger.Trig(t);
+                player.Update(t, frame);
+                var expected = objects.Where(o => o.FrameStartTime <= t && t <= o.FrameEndTime).OrderBy(o => o.Z).ToArray();
+                Assert.Equal(expected.Length, frame.Count);
+                for (var i = 0; i < expected.Length; i++)
+                {
+                    Assert.Same(expected[i], player.UpdatingStoryboardObjects[i]);
+                    Assert.Same(player, expected[i].CurrentUpdater);
+                }
+                if (t == 150)
+                {
+                    Assert.Contains(sprite, player.UpdatingStoryboardObjects);
+                    Assert.Equal(204, sprite.Color.W);
+                }
+            }
+            Assert.False(trigger.Trigged);
+            Assert.False(sprite.IsVisible);
+        }
+        finally
+        {
+            TriggerListener.DefaultListener.Remove(sprite);
         }
     }
 

@@ -9,8 +9,6 @@ internal sealed partial class StoryboardFrameUpdater
 {
     private readonly Batch[] batches;
 
-    // Equal lifetimes and consecutive Z ranks guarantee that a batch is either
-    // entirely absent or contiguous in the active list, including on seeks.
     private Batch[] BuildBatches()
     {
         Batch[] result = null;
@@ -20,7 +18,28 @@ internal sealed partial class StoryboardFrameUpdater
         for (var first = 0; first <= tracks.Length - minimum;)
         {
             ref readonly var track = ref tracks[first];
-            if (track.Object.GetType() != typeof(StoryboardObject) || track.Length == 0 ||
+            var loopFade = IsLoopFade(track);
+            if (loopFade || IsMotionParticle(track))
+            {
+                var end = first + 1;
+                while (end < tracks.Length && (loopFade ? IsLoopFade(tracks[end]) : IsMotionParticle(tracks[end], first)))
+                    end++;
+                if (end - first >= minimum)
+                {
+                    result ??= new Batch[tracks.Length];
+                    Batch batch = loopFade
+                        ? new LoopFadeBatch(this, first, end - first)
+                        : new MotionBatch(this, first, end - first);
+                    // Different lifetimes can leave any rank at the head of a run.
+                    Array.Fill(result, batch, first, end - first);
+                }
+                first = end;
+                continue;
+            }
+
+            // Equal lifetimes and consecutive Z ranks guarantee that a shared
+            // batch is entirely absent or contiguous, including on seeks.
+            if (mixedIndices != null || track.Object.GetType() != typeof(StoryboardObject) || track.Length <= 0 ||
                 channels[track.First].Type != Event.Fade)
             {
                 first++;
@@ -78,7 +97,7 @@ internal sealed partial class StoryboardFrameUpdater
         protected readonly int First = first;
         public readonly int Count = count;
         public virtual void Reset() { }
-        public abstract void Update(StoryboardFrameUpdater player, int index);
+        public abstract int Update(StoryboardFrameUpdater player, int index, int limit);
     }
 
     // With only instantaneous alpha changes, even invisible objects must remain
@@ -100,7 +119,7 @@ internal sealed partial class StoryboardFrameUpdater
 
         public override void Reset() => cursor = -1;
 
-        public override void Update(StoryboardFrameUpdater player, int index)
+        public override int Update(StoryboardFrameUpdater player, int index, int limit)
         {
             if (cursor < 0)
             {
@@ -118,6 +137,7 @@ internal sealed partial class StoryboardFrameUpdater
             }
             if (player.output != null)
                 sprites.AsSpan().CopyTo(player.output.AsSpan(index, Count));
+            return index + Count;
         }
 
         private void Refresh(StoryboardFrameUpdater player, int i)
@@ -158,7 +178,7 @@ internal sealed partial class StoryboardFrameUpdater
             }
         }
 
-        public override void Update(StoryboardFrameUpdater player, int index)
+        public override int Update(StoryboardFrameUpdater player, int index, int limit)
         {
             ref readonly var first = ref player.tracks[First];
             var fade = first.First;
@@ -192,6 +212,7 @@ internal sealed partial class StoryboardFrameUpdater
                 if (player.output != null)
                     player.output[index + i] = new StoryboardSprite(obj);
             }
+            return index + Count;
         }
 
         private int Interpolate(float progress)

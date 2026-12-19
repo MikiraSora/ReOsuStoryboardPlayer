@@ -84,7 +84,7 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
             TriggerListener.DefaultListener.Reset();
         }
 
-        private bool Scan(float current_time)
+        internal bool Scan(float current_time)
         {
             bool add = false;
 
@@ -187,15 +187,20 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
             return true;
         }
 
-        // Triggers may change lifetimes during playback. Keep the original scan,
-        // activation and listener reset semantics for the entire mixed storyboard.
-        internal bool SelectDynamic(float time)
+        // Both playback and editable timelines must reset the trigger listener
+        // before scanning the start times again on a backward seek.
+        internal bool BeginDynamic(float time)
         {
             var rewind = time < prev_time;
             if (rewind)
                 Flush();
             prev_time = time;
-            var changed = rewind || UpdatingStoryboardObjects.RemoveAll(expired) != 0;
+            return rewind;
+        }
+
+        internal bool SelectDynamic(float time)
+        {
+            var changed = BeginDynamic(time) || UpdatingStoryboardObjects.RemoveAll(expired) != 0;
             if (!Scan(time))
                 return changed;
 

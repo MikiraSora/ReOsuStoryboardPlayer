@@ -92,6 +92,11 @@ internal readonly partial struct PlaybackChannel
     private bool FixedValue => easing == EasingTypes.None && delta.X == 0 && delta.Y == 0;
 
     public int Start => start;
+    public int End => end;
+    public bool Linear => easing == EasingTypes.None;
+    public float StartValue => origin.X;
+    public float Change => delta.X;
+    public PlaybackSequence Sequence => source as PlaybackSequence;
     public bool Instant => start == end;
     public ByteVec4 StartColor => from;
     public ByteVec4 EndColor => to;
@@ -100,6 +105,18 @@ internal readonly partial struct PlaybackChannel
         HasNext == other.HasNext;
     public bool SameFade(in PlaybackChannel other) =>
         SameClock(other) && origin.X == other.origin.X && delta.X == other.delta.X;
+
+    // A shared scale must write both components on every call. Reject fallback
+    // commands and compare the compiled floats exactly, including signed zero.
+    public bool SameScale(in PlaybackChannel other)
+    {
+        if (!SameClock(other))
+            return false;
+        if (type is Event.Scale or Event.VectorScale)
+            return Unsafe.BitCast<Vector, long>(origin) == Unsafe.BitCast<Vector, long>(other.origin) &&
+                   Unsafe.BitCast<Vector, long>(delta) == Unsafe.BitCast<Vector, long>(other.delta);
+        return Sequence is { } sequence && sequence.SameScale(other.Sequence);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float Progress(float time) => ValueCommand.Progress(time, start, end, easing);
