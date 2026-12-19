@@ -8,71 +8,66 @@ using System.Linq;
 
 namespace ReOsuStoryboardPlayer.Core.Parser.CommandParser
 {
+    internal interface ISingleCommandParser
+    {
+        int ParamCount { get; }
+        Command ParseSingle(ReadOnlySpan<char> line, ReadOnlySpan<Range> fields, int startTime, int endTime);
+    }
+
     public class CommandParserIntance
     {
         public static IEnumerable<Command> Parse(string command_line) => Parse(command_line.Split(','));
 
         public static IEnumerable<Command> Parse(IEnumerable<string> data_arr)
         {
-            var command_event = data_arr.First().TrimStart(' ', '_');
-
-            IEnumerable<Command> result = null;
-
-            switch (command_event)
-            {
-                case "M":
-                    result=CommandParserIntance<MoveCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "S":
-                    result=CommandParserIntance<ScaleCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "V":
-                    result=CommandParserIntance<VectorScaleCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "MX":
-                    result=CommandParserIntance<MoveXCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "MY":
-                    result=CommandParserIntance<MoveYCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "R":
-                    result=CommandParserIntance<RotateCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "F":
-                    result=CommandParserIntance<FadeCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "P":
-                    result=CommandParserIntance<StateCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "L":
-                    result=CommandParserIntance<LoopCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "C":
-                    result=CommandParserIntance<ColorCommand>.Instance.Parse(data_arr);
-                    break;
-
-                case "T":
-                    result=CommandParserIntance<TriggerCommand>.Instance.Parse(data_arr);
-                    break;
-
-                default:
-                    throw new Exception("Unknown command event:"+command_event);
-            }
-
-            foreach (var cmd in result)
-            {
+            var parser = Resolve(data_arr.First().TrimStart(' ', '_'));
+            foreach (var cmd in parser.Parse(data_arr))
                 yield return cmd;
-            }
         }
+
+        // Most value lines contain just one start/end pair. Keep the original
+        // parser for chained values, groups, and commands that expand on load.
+        internal static Command TryParseSingle(ReadOnlySpan<char> line)
+        {
+            // A colour with two RGB values uses ten fields. The extra slot
+            // distinguishes longer lines without truncating the final field.
+            Span<Range> fields = stackalloc Range[11];
+            var count = line.Split(fields, ',');
+            if (count is < 5 or > 10)
+                return null;
+
+            var parser = Resolve(line[fields[0]].TrimStart(" _"));
+            if (parser is not ISingleCommandParser single ||
+                parser is SplitableMoveCommandParser or SplitableScaleCommandParser)
+                return null;
+
+            var width = single.ParamCount;
+            if (count != 4 + width && count != 4 + 2 * width)
+                return null;
+
+            // 保持旧解析器的读取顺序。先读起止时间，再读起止值，最后才解析缓动。
+            // 空结束时间等于开始时间，显式写出的 0 或更早的时间必须保留。
+            var startTime = int.Parse(line[fields[2]]);
+            var end = line[fields[3]];
+            var endTime = end.IsWhiteSpace() ? startTime : int.Parse(end);
+            return single.ParseSingle(line, fields[..count], startTime, endTime);
+        }
+
+        private static ICommandParser Resolve(ReadOnlySpan<char> name) => name switch
+        {
+            "M" => CommandParserIntance<MoveCommand>.Instance,
+            "S" => CommandParserIntance<ScaleCommand>.Instance,
+            "V" => CommandParserIntance<VectorScaleCommand>.Instance,
+            "MX" => CommandParserIntance<MoveXCommand>.Instance,
+            "MY" => CommandParserIntance<MoveYCommand>.Instance,
+            "R" => CommandParserIntance<RotateCommand>.Instance,
+            "F" => CommandParserIntance<FadeCommand>.Instance,
+            "P" => CommandParserIntance<StateCommand>.Instance,
+            "L" => CommandParserIntance<LoopCommand>.Instance,
+            "C" => CommandParserIntance<ColorCommand>.Instance,
+            "T" => CommandParserIntance<TriggerCommand>.Instance,
+            _ => throw new Exception("Unknown command event:" + name.ToString())
+        };
     }
 
     public class CommandParserIntance<COMMAND> where COMMAND : Command

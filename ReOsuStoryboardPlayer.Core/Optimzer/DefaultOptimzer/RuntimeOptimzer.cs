@@ -57,7 +57,7 @@ namespace ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer
                     )
                     return;
 
-                var first_fade = fade_list.First() as FadeCommand;
+                var first_fade = fade_list[0] as FadeCommand;
 
                 if (first_fade!=null)
                 {
@@ -66,7 +66,7 @@ namespace ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer
                     if ((first_fade.EndTime==0||first_fade.StartTime==first_fade.EndTime) //是否为立即命令（dutation=0）
                         &&first_fade.EndValue==0) //是否是隐藏的
                     {
-                        if (fade_list.Skip(1).First() is FadeCommand second_fade)
+                        if (fade_list[1] is FadeCommand second_fade)
                         {
                             front_fade=second_fade;
                         }
@@ -88,7 +88,7 @@ namespace ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer
                     }
                 }
 
-                var last_fade = fade_list.Last() as FadeCommand;
+                var last_fade = fade_list[fade_list.Count - 1] as FadeCommand;
 
                 if (last_fade!=null&&last_fade.EndValue==0)
                 {
@@ -119,55 +119,56 @@ namespace ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer
         /// <param name="effect_count"></param>
         public void TrimInitalEffect(IEnumerable<StoryboardObject> Storyboard_objects, ref int effect_count)
         {
+            static bool HasTrigger(CommandTimeline triggers, Event type)
+            {
+                if (triggers != null)
+                    for (var i = 0; i < triggers.Count; i++)
+                        if (triggers[i] is GroupCommand group && group.SubCommands.ContainsKey(type))
+                            return true;
+                return false;
+            }
+
+            static void ApplyOnReset(StoryboardObject obj, Command cmd)
+                => obj.BaseTransformResetAction += target => cmd.Execute(target, cmd.EndTime + 1);
+
             var events = Enum.GetValues<Event>();
-
-
-            var t = 0;
+            var total = 0;
             ParallelableForeachExecutor.Foreach(true, Storyboard_objects, obj =>
             {
-                //物件命令数量!=0 且 无Trigger对应类型的子命令
-                foreach (var timeline in obj.CommandMap.Where(x => x.Value.Count==1&&((!obj.ContainTrigger)||(
-                !obj.CommandMap[Event.Trigger]
-                .OfType<GroupCommand>()
-                .SelectMany(
-                    l => l.SubCommands
-                    .Where(w => w.Key==x.Key)).Select(m => m.Value)
-                    .Any()))).Select(e => e.Value))
+                obj.CommandMap.TryGetValue(Event.Trigger, out var triggers);
+                var removed = 0;
+                var cleanup = false;
+                foreach (var pair in obj.CommandMap)
                 {
-                    Command cmd = timeline.FirstOrDefault();
+                    var timeline = pair.Value;
+                    cleanup |= timeline.Count == 0;
+                    if (timeline.Count != 1 || HasTrigger(triggers, pair.Key))
+                        continue;
 
-                    if (cmd.EndTime<=obj.FrameStartTime
-                        &&cmd.StartTime==cmd.EndTime
-                        //C,0,0,,0,0,0,226,172,247
-                        &&((cmd is ValueCommand)/*&&(vcmd.EqualityComparer.Equals(vcmd.GetEndValue(), vcmd.GetStartValue()))*/||
-                        cmd is StateCommand))
-                    {
-                        /*
-                         * 低于时间或者初始变化值 都相同 的命令可以直接应用到物件上
-                         */
+                    var cmd = timeline[0];
+                    if (cmd.EndTime > obj.FrameStartTime || cmd.StartTime != cmd.EndTime ||
+                        cmd is not (ValueCommand or StateCommand))
+                        continue;
 
-                        timeline.Remove(cmd);
-
-                        obj.BaseTransformResetAction+=(target) =>
-                        {
-                            cmd.Execute(target, cmd.EndTime+1);
-                        };
-
-                        t++;
-                    }
+                    timeline.Remove(cmd);
+                    ApplyOnReset(obj, cmd);
+                    cleanup = true;
+                    removed++;
                 }
 
-                //去掉没有命令的时间轴
-                foreach (Event e in events)
-                    if (obj.CommandMap.TryGetValue(e, out var timeline)&&timeline.Count==0)
+                if (!cleanup)
+                    return;
+                foreach (var e in events)
+                {
+                    if (obj.CommandMap.TryGetValue(e, out var timeline) && timeline.Count == 0)
                     {
                         obj.CommandMap.Remove(e);
-                        t++;
+                        removed++;
                     }
-
+                }
+                System.Threading.Interlocked.Add(ref total, removed);
             });
-
-            effect_count=t;
+            effect_count = total;
         }
     }
 }

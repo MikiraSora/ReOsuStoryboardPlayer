@@ -34,6 +34,12 @@ namespace ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer
                     {
                         var real_timeline = pair.Value;
 
+                        // 旧版用 == 比较反射取得的 object。内置数值每次装箱都得到不同引用，
+                        // 实际不会合并。不能改成按值比较，端点相等也不能保证分段运动轨迹相同。
+                        if (real_timeline.Count < 2 ||
+                            real_timeline[0] is FloatValueCommand or VectorValueCommand or ColorCommand)
+                            continue;
+
                         //立即求值
                         var normal_timeline = pair.Value.OfType<ValueCommand>().ToArray();
 
@@ -92,13 +98,14 @@ namespace ReOsuStoryboardPlayer.Core.Optimzer.DefaultOptimzer
         /// <param name="effect_count"></param>
         public void RemoveUnusedCommand(IEnumerable<StoryboardObject> Storyboard_objects, ref int effect_count)
         {
-            Event[] skip_event = new[] { Event.Loop, Event.Trigger };
-
             var z = 0;
             ParallelableForeachExecutor.Foreach(true, Storyboard_objects, obj =>
                 {
-                    foreach (var timeline in obj.CommandMap.Where(x => !skip_event.Contains(x.Key)).Select(x => x.Value))
+                    foreach (var (type, timeline) in obj.CommandMap)
                     {
+                        if (type is Event.Loop or Event.Trigger)
+                            continue;
+
                         for (int i = 0; timeline.Overlay&&i<timeline.Count-1; i++)
                         {
                             var cmd = timeline[i];

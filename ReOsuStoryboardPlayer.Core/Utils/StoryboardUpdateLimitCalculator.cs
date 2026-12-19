@@ -14,16 +14,24 @@ namespace ReOsuStoryboardPlayer.Core.Utils
         /// <returns></returns>
         public static int CalculateMaxUpdatingObjectsCount(this IEnumerable<StoryboardObject> objects)
         {
-            var timeline = objects.SelectMany(obj => new[] { (obj.FrameStartTime, true), (obj.FrameEndTime, false) })
-                .GroupBy(x => x.Item1)
-                .Select(p => (p.Key, p.Sum(x => x.Item2 ? 1 : -1)))
-                .OrderBy(p => p.Key);
+            // Sort starts before ends at equal times. A sprite still draws on its last frame.
+            var timeline = new List<long>(objects.TryGetNonEnumeratedCount(out var count) ? count * 2 : 0);
+            foreach (var obj in objects)
+            {
+                if (obj.FrameStartTime > obj.FrameEndTime)
+                    continue;
+                timeline.Add((long)obj.FrameStartTime * 2);
+                timeline.Add((long)obj.FrameEndTime * 2 + 1);
+            }
+            timeline.Sort();
 
-            int max = 0;
-
+            var current = 0;
+            var max = 0;
             foreach (var stamp in timeline)
-                max=Math.Max(max, max+stamp.Item2);
-
+            {
+                current += (stamp & 1) == 0 ? 1 : -1;
+                max = Math.Max(max, current);
+            }
             return max;
         }
     }

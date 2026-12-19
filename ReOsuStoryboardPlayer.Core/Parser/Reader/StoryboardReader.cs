@@ -109,11 +109,9 @@ namespace ReOsuStoryboardPlayer.Core.Parser.Reader
                 obj.ImageFilePath =
                     StringPool.Shared.GetOrAdd(data_arr[2].Trim().Trim('\"').Replace("/", "\\").ToLower());
 
-                var baseX = data_arr[3].ToSigle();
-                var baseY = data_arr[4].ToSigle();
-
+                // Older .osu backgrounds can omit both offsets.
                 var position = data_arr.Length > 4
-                    ? new Vector(baseX, baseY)
+                    ? new Vector(data_arr[3].ToSigle(), data_arr[4].ToSigle())
                     : Vector.Zero;
 
                 if (position != Vector.One)
@@ -149,48 +147,42 @@ namespace ReOsuStoryboardPlayer.Core.Parser.Reader
 
         public List<Command> ParseCommands(List<string> lines, long base_line)
         {
-            List<Command> commands = new List<Command>(),
-                cur_group_cmds = ObjectPool<List<Command>>.Instance.GetObject();
-
-            GroupCommand current_group_command = null;
-
+            var commands = new List<Command>();
+            GroupCommand current = null;
             foreach (var line in lines)
             {
                 base_line++;
-
-                var data_arr = line.Split(',');
-
-                var is_sub_cmd = data_arr.First().StartsWith("  ") || data_arr.First().StartsWith("__");
-
-                foreach (var cmd in CommandParserIntance.Parse(data_arr))
-                {
-                    cmd.RelativeLine = base_line;
-
-                    if (is_sub_cmd)
-                    {
-                        //如果是子命令的话就要添加到当前Group
-                        if (current_group_command != null)
-                            current_group_command.AddSubCommand(cmd);
-                    }
-                    else
-                    {
-                        var prev_group = current_group_command;
-                        current_group_command = cmd as GroupCommand;
-
-                        if (current_group_command != prev_group)
-                            prev_group?.UpdateSubCommand();
-
-                        commands.Add(cmd);
-                    }
-                }
+                // 一行可展开成多条指令。它们共用行号，须按原顺序加入命令组。
+                var sub = line.StartsWith("  ") || line.StartsWith("__");
+                var single = CommandParserIntance.TryParseSingle(line);
+                if (single != null)
+                    Add(single, sub);
+                else
+                    foreach (var cmd in CommandParserIntance.Parse(line))
+                        Add(cmd, sub);
             }
 
-            if (current_group_command is GroupCommand loop)
-                loop.UpdateSubCommand();
-
-            ObjectPool<List<Command>>.Instance.PutObject(cur_group_cmds);
-
+            current?.UpdateSubCommand();
             return commands;
+
+            void Add(Command cmd, bool sub)
+            {
+                cmd.RelativeLine = base_line;
+                if (sub)
+                {
+                    //如果是子命令的话就要添加到当前Group
+                    // 没有当前组时忽略孤立的子命令，不把它提升到顶层。
+                    current?.AddSubCommand(cmd);
+                    return;
+                }
+
+                // 先切换当前组，再结算上一组。循环的起点和时长取决于完整的子命令列表。
+                var previous = current;
+                current = cmd as GroupCommand;
+                if (current != previous)
+                    previous?.UpdateSubCommand();
+                commands.Add(cmd);
+            }
         }
 
         public IEnumerable<Command> ParallelParseCommands(List<string> lines, long base_line)

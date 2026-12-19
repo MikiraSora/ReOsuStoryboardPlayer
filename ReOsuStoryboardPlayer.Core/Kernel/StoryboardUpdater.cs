@@ -1,10 +1,10 @@
 ﻿using ReOsuStoryboardPlayer.Core.Base;
 using ReOsuStoryboardPlayer.Core.Commands.Group.Trigger;
 using ReOsuStoryboardPlayer.Core.Utils;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading.Tasks;
 
 namespace ReOsuStoryboardPlayer.Core.Kernel
 {
@@ -27,10 +27,23 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         /// </summary>
         public List<StoryboardObject> UpdatingStoryboardObjects { get; private set; }
 
+        private StoryboardFrameUpdater playback;
+        private readonly Predicate<StoryboardObject> expired;
+
+        /// <summary>
+        /// Prepares a fixed storyboard for repeated playback. Finish editing the objects and
+        /// their commands before calling this method. Trigger-driven timelines stay dynamic.
+        /// </summary>
+        public static StoryboardUpdater CreateForPlayback(List<StoryboardObject> objects)
+        {
+            var updater = new StoryboardUpdater(objects);
+            updater.playback = new StoryboardFrameUpdater(updater);
+            return updater;
+        }
+
         public StoryboardUpdater(List<StoryboardObject> objects)
         {
-            StoryboardObjectList=new List<StoryboardObject>();
-
+            expired = RemoveExpired;
             //delete Background object if there is a normal Storyboard object which is same image file.
             var background_obj = objects.Where(c => c is StoryboardBackgroundObject).FirstOrDefault();
             if (objects.Any(c => c.ImageFilePath==background_obj?.ImageFilePath&&(!(c is StoryboardBackgroundObject))))
@@ -46,7 +59,7 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
 
             objects.Sort((a, b) =>
             {
-                return a.FrameStartTime-b.FrameStartTime;
+                return a.FrameStartTime.CompareTo(b.FrameStartTime);
             });
 
             StoryboardObjectList=objects;
@@ -71,12 +84,13 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
             TriggerListener.DefaultListener.Reset();
         }
 
-        private bool Scan(float current_time)
+        internal bool Scan(float current_time)
         {
             bool add = false;
 
-            foreach (var obj in need_resort_objects)
-                StoryboardObjectList.Remove(obj);
+            if (!need_resort_objects.IsEmpty)
+                foreach (var obj in need_resort_objects)
+                    StoryboardObjectList.Remove(obj);
 
             while (need_resort_objects.TryTake(out var obj))
             {
@@ -152,26 +166,51 @@ namespace ReOsuStoryboardPlayer.Core.Kernel
         /// 更新物件
         /// </summary>
         /// <param name="current_time"></param>
-        public void Update(float current_time)
+        public void Update(float current_time) => Update(current_time, null);
+
+        public void Update(float currentTime, StoryboardFrame frame)
         {
-            if (current_time<prev_time)
-                Flush();
+            if (playback != null)
+                playback.Update(currentTime, frame);
             else
-                UpdatingStoryboardObjects.RemoveAll((obj) => (current_time>obj.FrameEndTime||current_time<obj.FrameStartTime)
-                &&(obj.CurrentUpdater=null)==null/*clean CurrentUpdater*/);
-
-            prev_time=current_time;
-
-            bool hasAdded = Scan(current_time);
-
-            if (hasAdded)
             {
-                UpdatingStoryboardObjects.Sort((a, b) =>
-                {
-                    return a.Z-b.Z;
-                });
+                UpdateDynamic(currentTime);
+                frame?.CopyFrom(UpdatingStoryboardObjects);
             }
+        }
 
+        private bool RemoveExpired(StoryboardObject obj)
+        {
+            if (prev_time <= obj.FrameEndTime && prev_time >= obj.FrameStartTime)
+                return false;
+            obj.CurrentUpdater = null;
+            return true;
+        }
+
+        // Both playback and editable timelines must reset the trigger listener
+        // before scanning the start times again on a backward seek.
+        internal bool BeginDynamic(float time)
+        {
+            var rewind = time < prev_time;
+            if (rewind)
+                Flush();
+            prev_time = time;
+            return rewind;
+        }
+
+        internal bool SelectDynamic(float time)
+        {
+            var changed = BeginDynamic(time) || UpdatingStoryboardObjects.RemoveAll(expired) != 0;
+            if (!Scan(time))
+                return changed;
+
+            UpdatingStoryboardObjects.Sort(static (a, b) => a.Z - b.Z);
+            return true;
+        }
+
+        private void UpdateDynamic(float current_time)
+        {
+            SelectDynamic(current_time);
             var need_parallel = UpdatingStoryboardObjects.Count>=Setting.ParallelUpdateObjectsLimitCount&&Setting.ParallelUpdateObjectsLimitCount!=0;
             ParallelableForeachExecutor.Foreach(need_parallel, UpdatingStoryboardObjects, obj => obj.Update(current_time));
         }

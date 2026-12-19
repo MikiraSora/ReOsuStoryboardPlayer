@@ -127,11 +127,13 @@ namespace ReOsuStoryboardPlayer.Core.Parser.Reader
 
         public string LineProcessVariable(string line)
         {
-            //get replacable variables
-            var var_list = Variables.MatchReplacableVariables(line);
+            if (!line.Contains('$'))
+                return line;
 
-            foreach (var var in var_list)
-                line=line.Replace(var.Name, var.Value);
+            //get replacable variables
+            // 匹配基于原始行，按出现顺序替换。不对替换结果递归展开变量。
+            foreach (var variable in Variables.MatchReplacableVariables(line))
+                line = line.Replace(variable.Name, variable.Value);
 
             return line;
         }

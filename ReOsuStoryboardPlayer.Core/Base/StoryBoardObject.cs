@@ -73,8 +73,7 @@ namespace ReOsuStoryboardPlayer.Core.Base
         public virtual void Update(float current_time)
         {
 #if DEBUG
-            ExecutedCommands.ForEach(c => c.IsExecuted = false);
-            ExecutedCommands.Clear();
+            ClearExecutedCommands();
 #endif
             foreach (var pair in CommandMap)
             {
@@ -84,13 +83,20 @@ namespace ReOsuStoryboardPlayer.Core.Base
                 if (command == null)
                     continue;
 
-                command.Execute(this, current_time);
-#if DEBUG
-                MarkCommandExecuted(command);
-#endif
+                ExecuteCommand(command, current_time);
             }
 
-            IsVisible = Color.W != 0;
+            UpdateVisibility();
+        }
+
+        internal void UpdateVisibility() => IsVisible = Color.W != 0;
+
+        internal void ExecuteCommand(Command command, float time)
+        {
+            command.Execute(this, time);
+#if DEBUG
+            MarkCommandExecuted(command);
+#endif
         }
 
         /// <summary>
@@ -99,13 +105,23 @@ namespace ReOsuStoryboardPlayer.Core.Base
         /// </summary>
         public void CalculateAndApplyBaseFrameTime()
         {
-            var commands = CommandMap.SelectMany(l => l.Value);
+            var start = int.MaxValue;
+            var end = int.MinValue;
+            var found = false;
+            foreach (var pair in CommandMap)
+            {
+                var timeline = pair.Value;
+                for (var i = 0; i < timeline.Count; i++)
+                {
+                    var command = timeline[i];
+                    start = Math.Min(start, command.StartTime);
+                    end = Math.Max(end, command.EndTime);
+                    found = true;
+                }
+            }
 
-            if (commands.Count() == 0)
+            if (!found)
                 return;
-
-            var start = commands.Min(p => p.StartTime);
-            var end = commands.Max(p => p.EndTime);
 
             //Debug.Assert(FrameStartTime==int.MinValue||FrameStartTime==start||this is StoryboardBackgroundObject||Z<0, "目前实现不能再次更变FrameStartTime");
 
@@ -252,6 +268,13 @@ namespace ReOsuStoryboardPlayer.Core.Base
         public List<Command> ExecutedCommands = new List<Command>();
 
         public bool DebugShow = true;
+
+        internal void ClearExecutedCommands()
+        {
+            foreach (var command in ExecutedCommands)
+                command.IsExecuted = false;
+            ExecutedCommands.Clear();
+        }
 
         internal void MarkCommandExecuted(Command command, bool is_exec = true)
         {
