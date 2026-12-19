@@ -34,6 +34,7 @@ internal sealed partial class StoryboardFrameUpdater
 
     private struct Motion(int start, int end, int period, int step, int offset)
     {
+        public int ChannelOffset;
         private int segmentStart;
         private int cycleStart;
         private Key current;
@@ -198,13 +199,19 @@ internal sealed partial class StoryboardFrameUpdater
             }
             var first = entries.Count;
             var motion = PrepareMotion(obj);
+            var motionOffset = 0;
             // Flatten in event order. Short, non-overlapping channels can be
             // picked directly. Core dispatches loops via their sub-timelines.
             foreach (var (type, timeline) in obj.CommandMap)
             {
-                if (type == Event.Loop || timeline.Count == 0 ||
-                    (motion >= 0 && type is Event.MoveX or Event.MoveY))
+                if (type == Event.Loop || timeline.Count == 0)
                     continue;
+                if (motion >= 0 && type is Event.MoveX or Event.MoveY)
+                {
+                    // Later commands can read or overwrite the position set by both axes.
+                    motionOffset = entries.Count - first;
+                    continue;
+                }
                 if (timeline.Count == 1)
                     entries.Add(new PlaybackChannel(timeline[0], false));
                 else if (timeline.Count == 2 && !timeline.Overlay && timeline[0].StartTime < timeline[1].StartTime)
@@ -227,7 +234,9 @@ internal sealed partial class StoryboardFrameUpdater
                         frames[j] = animation.GetFramePath(j);
                 }
             }
-            var initial = mixedIndices == null ? FoldConstants(obj, entries, first) : 0;
+            var initial = mixedIndices == null ? FoldConstants(obj, entries, first, ref motionOffset) : 0;
+            if (motion >= 0)
+                CollectionsMarshal.AsSpan(motions)[motion].ChannelOffset = motionOffset;
             tracks[i] = new Track(obj, first, entries.Count - first, frames, motion, initial);
         }
         channels = entries.ToArray();
@@ -260,7 +269,7 @@ internal sealed partial class StoryboardFrameUpdater
     // An object's activation and backward seeks both run ResetTransform. Evaluate
     // independent constants there and keep the source commands intact. The mask
     // only contains built-in events (Move through VectorScale).
-    private static uint FoldConstants(StoryboardObject obj, List<PlaybackChannel> entries, int first)
+    private static uint FoldConstants(StoryboardObject obj, List<PlaybackChannel> entries, int first, ref int motionOffset)
     {
         if (obj.GetType() != typeof(StoryboardObject))
             return 0;
@@ -276,10 +285,15 @@ internal sealed partial class StoryboardFrameUpdater
         }
         if (mask == 0)
             return 0;
+        var motionIndex = first + motionOffset;
         var target = first;
         for (var j = first; j < entries.Count; j++)
+        {
             if (entries[j].Type == Event.Unknown || (mask & (1u << (int)entries[j].Type)) == 0)
                 entries[target++] = entries[j];
+            else if (j < motionIndex)
+                motionOffset--;
+        }
         entries.RemoveRange(target, entries.Count - target);
         return mask;
     }
@@ -294,6 +308,9 @@ internal sealed partial class StoryboardFrameUpdater
             !map.TryGetValue(Event.MoveY, out var my) || my.Count != 1 || my[0] is not LoopSubTimelineCommand yLoop ||
             !ReferenceEquals(xLoop.Loop, yLoop.Loop) || xLoop.Period <= 0 || xLoop.Period != yLoop.Period ||
             xLoop.StartTime != yLoop.StartTime || xLoop.EndTime != yLoop.EndTime)
+            return -1;
+        // A custom event order could place another command between the axes.
+        if (map.Comparer != Comparer<Event>.Default)
             return -1;
         var xs = xLoop.Timeline;
         var ys = yLoop.Timeline;
@@ -518,10 +535,16 @@ internal sealed partial class StoryboardFrameUpdater
         for (var bits = track.Initial; bits != 0; bits &= bits - 1)
             obj.MarkCommandExecuted(obj.CommandMap[(Event)BitOperations.TrailingZeroCount(bits)][0]);
 #endif
-        ApplyChannels(obj, channels.AsSpan(track.First, track.Length), time);
-
+        var sequence = channels.AsSpan(track.First, track.Length);
         if (track.Motion >= 0)
-            ApplyMotion(track.Motion, obj);
+        {
+            ref var motion = ref CollectionsMarshal.AsSpan(motions)[track.Motion];
+            var split = motion.ChannelOffset;
+            ApplyChannels(obj, sequence[..split], time);
+            motion.Apply(obj, time, CollectionsMarshal.AsSpan(keys));
+            sequence = sequence[split..];
+        }
+        ApplyChannels(obj, sequence, time);
 
         obj.UpdateVisibility();
         if (track.Frames != null)
@@ -566,13 +589,5 @@ internal sealed partial class StoryboardFrameUpdater
         }
         obj.UpdateVisibility();
         return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ApplyMotion(int index, StoryboardObject obj)
-    {
-        // One motion belongs to one track, even when UpdateActive runs in parallel.
-        ref var motion = ref CollectionsMarshal.AsSpan(motions)[index];
-        motion.Apply(obj, time, CollectionsMarshal.AsSpan(keys));
     }
 }

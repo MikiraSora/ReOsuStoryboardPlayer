@@ -178,6 +178,73 @@ public class PlaybackBatchTests
             225, 238, 241, MathF.BitDecrement(259), 259, MathF.BitIncrement(259), 265, 265.01f, 302, 330, 205, 0, 77]);
     }
 
+    private sealed class OffsetPosition : Command
+    {
+        public override void Execute(StoryboardObject obj, float time) => obj.Postion += new Vector(3, -7);
+    }
+
+    private static StoryboardObject CreateMovingSprite(Command extraInLoop = null)
+    {
+        var sprite = new StoryboardObject { FrameEndTime = 250 };
+        var loop = new LoopCommand { StartTime = 10, LoopCount = 2 };
+        loop.AddSubCommand(new MoveXCommand { EndTime = 100, EndValue = 100 });
+        loop.AddSubCommand(new MoveYCommand { EndTime = 100, EndValue = -50 });
+        if (extraInLoop != null)
+            loop.AddSubCommand(extraInLoop);
+        loop.UpdateSubCommand();
+        sprite.AddCommand(loop);
+        return sprite;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PairedMotionRunsAfterMoveAndBeforeCustomCommands(bool insideLoop)
+    {
+        List<StoryboardObject> Build()
+        {
+            var offset = new OffsetPosition { Event = Event.Unknown, EndTime = 100 };
+            var sprite = CreateMovingSprite(insideLoop ? offset : null);
+            sprite.AddCommand(new MoveCommand { EndTime = 250, EndValue = new Vector(30, 20) });
+            if (!insideLoop)
+                sprite.AddCommand(offset);
+            return [sprite];
+        }
+
+        Compare(Build, [0, 10, 35.5f, 110, 160, 210, 211, 60]);
+    }
+
+    [Fact]
+    public void CustomEventOrderCanPlaceACommandBetweenTheAxes()
+    {
+        static List<StoryboardObject> Build()
+        {
+            static int Order(Event e) => e == Event.MoveY ? int.MaxValue : (int)e;
+            var sprite = CreateMovingSprite();
+            sprite.CommandMap = new SortedDictionary<Event, CommandTimeline>(sprite.CommandMap,
+                Comparer<Event>.Create((a, b) => Order(a).CompareTo(Order(b))));
+            sprite.AddCommand(new OffsetPosition { Event = Event.Unknown, EndTime = 250 });
+            return [sprite];
+        }
+
+        Compare(Build, [0, 35.5f, 210, 211, 60]);
+    }
+
+    [Fact]
+    public void PairedMotionSurvivesFoldingConstantsOnBothSides()
+    {
+        static List<StoryboardObject> Build()
+        {
+            var sprite = CreateMovingSprite();
+            sprite.AddCommand(new FadeCommand { StartValue = .5f, EndValue = .5f });
+            var scale = new Vector(2, 3);
+            sprite.AddCommand(new VectorScaleCommand { StartValue = scale, EndValue = scale });
+            return [sprite];
+        }
+
+        Compare(Build, [0, 35.5f, 210, 211, 60]);
+    }
+
     [Fact]
     public void InsertionsAndExpirationsPreserveUnchangedBitmapWords()
     {
